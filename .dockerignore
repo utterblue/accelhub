@@ -1,0 +1,11 @@
+# 构建上下文排除项
+tools/
+.git/
+.gitignore
+*.exe
+*.log
+docs/
+accelhub-ui-mockup/
+accelhub-ui-mockup-desktop/
+*.md
+!README.md
