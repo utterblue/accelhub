@@ -1,0 +1,140 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"accelhub/internal/hosts"
+)
+
+// TestWebEndpoints 启动真实 HTTP 服务,验证 UI 页面与 API 全流程:
+// state → toggle(真实测速)→ state → logs。
+func TestWebEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	if err := os.WriteFile(hostsPath, []byte("# integration hosts\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join("..", "..", "config", "domains.yaml")
+
+	srv, err := New("127.0.0.1:18799", cfgPath, hostsPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Start() }()
+	time.Sleep(300 * time.Millisecond)
+
+	base := "http://127.0.0.1:18799"
+	client := &http.Client{Timeout: 120 * time.Second}
+
+	// 1. UI 页面
+	resp, err := client.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("AccelHub")) {
+		t.Errorf("UI 页面异常: status=%d", resp.StatusCode)
+	}
+
+	// 2. 初始 state
+	resp, err = client.Get(base + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Sites []siteStatus `json:"sites"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(state.Sites) != 2 {
+		t.Fatalf("sites = %d", len(state.Sites))
+	}
+
+	// 3. 关闭 github(还原 hosts,无测速)
+	toggle := func(site string, enabled bool) map[string]any {
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/toggle", bytes.NewReader(
+			mustJSON(map[string]any{"site": site, "enabled": enabled})))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Errorf("toggle %s=%v 响应解析失败(status=%d): %s", site, enabled, resp.StatusCode, string(body))
+			return nil
+		}
+		return out
+	}
+
+	if out := toggle("github", false); out == nil {
+		t.Error("关闭 github 失败")
+	}
+
+	// 4. 重新开启 github(真实测速,可能较慢)
+	if out := toggle("github", true); out == nil {
+		t.Error("开启 github 失败")
+	}
+
+	// 5. 最终 state 与 logs
+	resp, err = client.Get(base + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalState struct {
+		Sites []siteStatus `json:"sites"`
+	}
+	json.NewDecoder(resp.Body).Decode(&finalState)
+	resp.Body.Close()
+
+	gh := finalState.Sites[0]
+	if !gh.Enabled || gh.Mode != "hosts" {
+		t.Errorf("github 状态异常: %+v", gh)
+	}
+	accelerated := 0
+	for _, d := range gh.Domains {
+		if d.IP != "" {
+			accelerated++
+		}
+	}
+	if accelerated == 0 {
+		t.Error("开启 github 后无任何域名加速(真实网络失败?)")
+	}
+	t.Logf("github 加速域名: %d/%d, 平均延迟 %dms", accelerated, len(gh.Domains), gh.AvgMS)
+
+	resp, err = client.Get(base + "/api/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs struct {
+		Lines []string `json:"lines"`
+	}
+	json.NewDecoder(resp.Body).Decode(&logs)
+	resp.Body.Close()
+	if len(logs.Lines) == 0 {
+		t.Error("无日志")
+	}
+
+	// 6. 收尾:关闭 github,还原 hosts
+	toggle("github", false)
+	entries, _ := hosts.ParseBlock(hostsPath)
+	if len(entries) != 0 {
+		t.Errorf("收尾还原失败,hosts 仍有 %d 条", len(entries))
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
