@@ -65,6 +65,19 @@ docker run -d --name accelhub --restart unless-stopped \
 
 或 `docker compose up -d`(见 `docker-compose.yml`)。详见 [docs/docker-deploy.md](docs/docker-deploy.md)。
 
+## Windows 安装
+
+NSIS 安装包一键完成:安装程序 → 安装 Windows 服务(开机自启)→ 启动服务 → 桌面快捷方式打开 Web 管理界面;卸载时自动还原 hosts 并卸载服务。
+
+```bash
+# 构建安装包(NSIS)
+go build -o accelhub.exe ./cmd/accelhub
+makensis /DACCelHUB_EXE=<accelhub.exe 绝对路径> installer/installer.nsi
+# 产物:dist/accelhub-setup.exe(右键"以管理员身份运行"安装)
+```
+
+安装后:`http://127.0.0.1:8787` 管理;服务名 `AccelHub`(services.msc 可查)。
+
 ## 安全说明
 
 - 管理界面仅监听 127.0.0.1:8787;远程访问请经 fnOS 安全入口转发并启用 Token;
