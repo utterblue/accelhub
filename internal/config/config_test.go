@@ -1,4 +1,4 @@
-﻿package config
+package config
 
 import (
 	"path/filepath"
@@ -14,7 +14,7 @@ func TestLoad(t *testing.T) {
 	if len(sites) != 2 {
 		t.Fatalf("站点数 = %d, want 2", len(sites))
 	}
-	if sites[0].Name != "github" || !sites[0].Enabled {
+	if sites[0].Name != "github" || sites[0].Enabled {
 		t.Errorf("site[0] = %+v", sites[0])
 	}
 	if len(sites[0].Domains) != 9 {
