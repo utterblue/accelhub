@@ -1,0 +1,40 @@
+# AccelHub 域名清单
+# 由 internal/config 加载;enabled=false 的站点在测速与 hosts 写入时被跳过。
+# purpose 仅为界面展示用途,不影响功能。
+
+sites:
+  github:
+    enabled: true
+    domains:
+      - name: github.com
+        purpose: "主页、git over HTTPS"
+      - name: api.github.com
+        purpose: "REST / API"
+      - name: raw.githubusercontent.com
+        purpose: "raw 文件直链"
+      - name: objects.githubusercontent.com
+        purpose: "Release 附件下载"
+      - name: codeload.github.com
+        purpose: "zip / tarball 下载"
+      - name: github.githubassets.com
+        purpose: "页面静态资源"
+      - name: central.github.com
+        purpose: "Packages 下载"
+      - name: gist.github.com
+        purpose: "Gist"
+      - name: support-cdn.github.com
+        purpose: "帮助站资源"
+
+  dockerhub:
+    enabled: true
+    domains:
+      - name: registry-1.docker.io
+        purpose: "Registry API(pull / push)"
+      - name: auth.docker.io
+        purpose: "登录认证"
+      - name: production.cloudflare.docker.com
+        purpose: "blob 下载"
+      - name: docker.io
+        purpose: "短域名跳转"
+      - name: hub.docker.com
+        purpose: "Web 管理界面"
