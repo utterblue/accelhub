@@ -29,7 +29,9 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "仓库已存在,继续同步文件。"
 }
 
-# 2. 遍历全部文件,经 contents API 上传
+# 2. 遍历全部文件,经 contents API 上传。
+#    大文件(base64 超过 ~20KB)会超 Windows 命令行长度上限,
+#    故统一改用 --input JSON 请求体上传。
 $files = Get-ChildItem -LiteralPath $root -Recurse -File |
     Where-Object { $_.FullName -notmatch '\\\.git\\' }
 
@@ -39,10 +41,10 @@ foreach ($f in $files) {
     $i++
     $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
     $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
-    gh api "repos/$Owner/$Repo/contents/$rel" `
-        --method PUT `
-        -f "message=sync: $rel" `
-        -f "content=$content" *> $null
+    $body = @{ message = "sync: $rel"; content = $content } | ConvertTo-Json
+    $tmp = Join-Path $env:TEMP "accelhub-body-$i.json"
+    [IO.File]::WriteAllText($tmp, $body, [System.Text.UTF8Encoding]::new($false))
+    gh api "repos/$Owner/$Repo/contents/$rel" --method PUT --input $tmp *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Error "上传失败:$rel"
         exit 1
