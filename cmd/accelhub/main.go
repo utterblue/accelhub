@@ -18,6 +18,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"runtime"
+	"time"
 
 	"accelhub/internal/api"
 	"accelhub/internal/collector"
@@ -38,7 +41,7 @@ func main() {
 		logFile   string
 		serviceOp string
 	)
-	flag.StringVar(&configPath, "config", "config/domains.yaml", "域名清单路径")
+	flag.StringVar(&configPath, "config", "assets/domains.yaml", "域名清单路径(缺失时自动使用内嵌副本)")
 	flag.StringVar(&siteSel, "site", "all", "站点:github | dockerhub | all(CLI enable)")
 	flag.StringVar(&action, "action", "web", "动作:web | enable | disable | status | service")
 	flag.StringVar(&serviceOp, "service-op", "", "服务操作:install | uninstall(start/stop 由服务管理器控制)")
@@ -75,8 +78,22 @@ func runWeb(configPath, hostsPath, addr, logFile string) error {
 	if err != nil {
 		return err
 	}
+	// 单文件体验:前台运行时自动打开浏览器到管理界面
+	go openBrowser(addr)
 	fmt.Printf("AccelHub Web 界面: http://%s\n", addr)
 	return srv.Start()
+}
+
+// openBrowser 打开本机浏览器(仅前台运行时使用;服务模式不弹窗)。
+func openBrowser(addr string) {
+	// 等待服务就绪再打开
+	time.Sleep(800 * time.Millisecond)
+	url := "http://" + addr
+	if runtime.GOOS == "windows" {
+		_ = exec.Command("cmd", "/c", "start", "", url).Start()
+	} else {
+		_ = exec.Command("xdg-open", url).Start()
+	}
 }
 
 // ---- CLI 模式 ----
