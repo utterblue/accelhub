@@ -1,4 +1,4 @@
-﻿// Package api 提供 Web 管理界面的 HTTP 服务,仅绑定 127.0.0.1。
+// Package api 提供 Web 管理界面的 HTTP 服务,仅绑定 127.0.0.1。
 //
 // 路由:
 //   GET  /              内嵌 UI(go:embed)
@@ -31,10 +31,10 @@ import (
 type domainStatus struct {
 	Name    string `json:"name"`
 	Purpose string `json:"purpose"`
-	IP      string `json:"ip"`      // 当前写入 hosts 的 IP
+	IP      string `json:"ip"`      // hosts 文件中真实生效的 IP(真值)
 	Latency int    `json:"latency"` // 毫秒
 	Backup  string `json:"backup"`  // 备用 IP
-	OK      bool   `json:"ok"`      // 最近一次测速是否成功
+	InHosts bool   `json:"inHosts"` // 加速是否真实生效(hosts 中存在该条目)
 }
 
 // siteStatus 站点级状态。
@@ -122,6 +122,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writeState(w http.ResponseWriter) {
 	s.mu.Lock()
 	out := make([]siteStatus, 0, len(s.sites))
+	live := s.liveHosts()
 	for _, site := range s.sites {
 		st := siteStatus{
 			Name:     site.Name,
@@ -136,12 +137,11 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		var sum, n int
 		var last time.Time
 		for _, d := range site.Domains {
-			ds := domainStatus{Name: d.Name, Purpose: d.Purpose, OK: true}
-			if ip, ok := s.entries[d.Name]; ok {
+			ds := domainStatus{Name: d.Name, Purpose: d.Purpose}
+			// 真值:hosts 文件中真实存在的条目
+			if ip, ok := live[d.Name]; ok {
 				ds.IP = ip
-				ds.OK = true
-			} else {
-				ds.OK = false
+				ds.InHosts = true
 			}
 			if res, ok := s.results[d.Name]; ok {
 				ds.Latency = res.Latency
@@ -167,7 +167,17 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		"sites":    out,
 		"hosts":    path,
 		"platform": platform(),
+		"admin":    isAdmin(),
 	})
+}
+
+// liveHosts 解析 hosts 文件中的标记块(真实生效条目,真值)。
+func (s *Server) liveHosts() map[string]string {
+	entries, err := hosts.ParseBlock(s.hostsPath)
+	if err != nil {
+		return map[string]string{}
+	}
+	return entries
 }
 
 // handleToggle 开启/关闭某站点。
@@ -326,9 +336,9 @@ func (s *Server) rebuildHosts() error {
 	s.mu.Unlock()
 
 	if len(entries) == 0 {
-		return hosts.Remove(path) // 全部关闭:还原
+		return removeHostsElevated(path) // 全部关闭:还原
 	}
-	return hosts.Write(path, entries)
+	return writeHostsElevated(path, entries)
 }
 
 func candidateIPs(cands []collector.Candidate) []string {
