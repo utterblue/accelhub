@@ -1,11 +1,10 @@
-# AccelHub 域名清单
-# 由 internal/config 加载;enabled=false 的站点在测速与 hosts 写入时被跳过。
-# purpose 仅为界面展示用途,不影响功能。
-# 列表顺序即展示顺序。
+# AccelHub 域名清单(内嵌于二进制,单文件分发无需外部文件)
+# enabled: 站点默认开关 —— 打开软件时默认关闭,由用户在界面中开启。
+# 列表顺序即展示顺序;external 副本可覆盖本文件以自定义域名。
 
 sites:
   - name: github
-    enabled: true
+    enabled: false
     domains:
       - name: github.com
         purpose: "主页、git over HTTPS"
@@ -27,7 +26,7 @@ sites:
         purpose: "帮助站资源"
 
   - name: dockerhub
-    enabled: true
+    enabled: false
     domains:
       - name: registry-1.docker.io
         purpose: "Registry API(pull / push)"
