@@ -1,4 +1,4 @@
-package config
+﻿package config
 
 import (
 	"path/filepath"
@@ -6,7 +6,7 @@ import (
 )
 
 func TestLoad(t *testing.T) {
-	path := filepath.Join("..", "..", "config", "domains.yaml")
+	path := filepath.Join("..", "..", "assets", "domains.yaml")
 	sites, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
