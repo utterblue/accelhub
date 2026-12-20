@@ -1,4 +1,4 @@
-# AccelHub
+﻿# AccelHub
 
 GitHub 与 Docker Hub 访问加速工具(Windows / 飞牛 OS 双平台)。
 
@@ -22,7 +22,7 @@ AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速�
 | GitHub | 9 | 主页/clone、API、raw、Release 下载、codeload、静态资源、Gist |
 | Docker Hub | 5 | registry API、认证、blob 下载、Web 管理页 |
 
-域名清单外置于 [config/domains.yaml](config/domains.yaml),可自行增删。
+域名清单外置于 [assets/domains.yaml](assets/domains.yaml),可自行增删。
 
 ## 构建
 
