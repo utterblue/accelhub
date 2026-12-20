@@ -14,7 +14,8 @@ param(
     [switch]$Private
 )
 
-$ErrorActionPreference = "Stop"
+# 注意:gh 的正常信息也走 stderr,故全程使用 Continue 偏好,仅以退出码判断成败。
+$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot          # accelhub/ 目录
 
 # 0. 前置检查:gh 必须已登录
@@ -24,7 +25,10 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# 1. 创建仓库(已存在则跳过)
+# 1. 创建仓库(已存在则跳过)。
+#    注意:gh 把"仓库已存在"也写在 stderr,配合 Stop 偏好会中止脚本,
+#    故此处临时切回 Continue,仅以退出码判断。
+$ErrorActionPreference = "Continue"
 $visibility = if ($Private) { "private" } else { "public" }
 gh repo create "$Owner/$Repo" --$visibility --description "GitHub & Docker Hub 访问加速工具(Windows / 飞牛OS 双平台)" *> $null
 if ($LASTEXITCODE -ne 0) {
@@ -42,23 +46,29 @@ foreach ($f in $files) {
     $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
     $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
 
-    # 更新已存在文件需携带其 sha;GET 失败(404)说明是新建文件
+    # 更新已存在文件需携带其 sha;GET 失败说明可能是新建文件(API 偶发 404,重试兜底)
     $sha = $null
-    gh api "repos/$Owner/$Repo/contents/$rel" *> $null
-    if ($LASTEXITCODE -eq 0) {
-        $sha = (gh api "repos/$Owner/$Repo/contents/$rel" | ConvertFrom-Json).sha
-    }
+    $uploaded = $false
+    for ($try = 1; $try -le 3 -and -not $uploaded; $try++) {
+        $sha = $null
+        gh api "repos/$Owner/$Repo/contents/$rel" *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $sha = (gh api "repos/$Owner/$Repo/contents/$rel" | ConvertFrom-Json).sha
+        }
 
-    $bodyHash = @{ message = "sync: $rel"; content = $content }
-    if ($sha) { $bodyHash.sha = $sha }
-    $body = $bodyHash | ConvertTo-Json
-    $tmp = Join-Path $env:TEMP "accelhub-body-$i.json"
-    [IO.File]::WriteAllText($tmp, $body, [System.Text.UTF8Encoding]::new($false))
+        $bodyHash = @{ message = "sync: $rel"; content = $content }
+        if ($sha) { $bodyHash.sha = $sha }
+        $body = $bodyHash | ConvertTo-Json
+        $tmp = Join-Path $env:TEMP "accelhub-body-$i.json"
+        [IO.File]::WriteAllText($tmp, $body, [System.Text.UTF8Encoding]::new($false))
 
-    gh api "repos/$Owner/$Repo/contents/$rel" --method PUT --input $tmp *> $null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "上传失败:$rel"
-        exit 1
+        gh api "repos/$Owner/$Repo/contents/$rel" --method PUT --input $tmp *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $uploaded = $true
+        } elseif ($try -eq 3) {
+            Write-Host "上传失败:$rel" -ForegroundColor Red
+            exit 1
+        }
     }
     Write-Host ("[{0}/{1}] {2}" -f $i, $total, $rel)
 }
