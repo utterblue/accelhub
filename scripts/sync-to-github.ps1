@@ -37,7 +37,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 2. 遍历全部文件,经 contents API 上传
 $files = Get-ChildItem -LiteralPath $root -Recurse -File |
-    Where-Object { $_.FullName -notmatch '\\\.git\\' }
+    Where-Object { $_.FullName -notmatch '\\\.git\\' -and $_.FullName -notmatch '\\dist\\' -and $_.Extension -ne '.exe' }
 
 $total = $files.Count
 $i = 0
