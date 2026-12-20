@@ -1,0 +1,17 @@
+# AccelHub — 飞牛 OS(fnOS)Docker 部署
+# 用法: docker compose up -d
+# 原理:容器内测速选优后写入 /etc/hosts —— 该文件绑定挂载自宿主机,
+# 因此容器对 hosts 的修改直接作用于 fnOS 宿主机,实现宿主机访问加速。
+services:
+  accelhub:
+    image: utterblueme/accelhub:latest
+    container_name: accelhub
+    restart: unless-stopped
+    ports:
+      # 仅映射到宿主机回环;远程访问请经 fnOS 自带安全入口/反代转发
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # 宿主机 hosts 直通容器(单文件绑定挂载,需 root 写权限,故容器以 root 运行)
+      - /etc/hosts:/etc/hosts
+    # 覆盖镜像默认 CMD 的示例:
+    # command: ["-addr", "0.0.0.0:8787", "-logfile", "/var/log/accelhub.log"]
