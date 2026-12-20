@@ -1,11 +1,14 @@
 // Package config 加载域名清单(domains.yaml)与运行设置。
 //
-// 域名清单外置于配置文件,便于增删域名而不改动代码。
+// 域名清单外置于配置文件,便于增删域名而不改动代码;
+// 单文件分发时由 assets 包的内嵌副本兜底,无需任何外部配置。
 package config
 
 import (
 	"fmt"
 	"os"
+
+	"accelhub/assets"
 
 	"gopkg.in/yaml.v3"
 )
@@ -23,17 +26,18 @@ type Domain struct {
 	Purpose string `yaml:"purpose"`
 }
 
-// Load 解析域名清单文件,返回按文件顺序排列的站点列表。
+// Load 解析域名清单:优先读 path 文件,不存在时回退到内嵌副本
+// (单文件分发的 accelhub.exe 无需外部配置即可运行)。
 func Load(path string) ([]Site, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		data = assets.EmbeddedDomains
 	}
 	var doc struct {
 		Sites []Site `yaml:"sites"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse domains config: %w", err)
 	}
 	if len(doc.Sites) == 0 {
 		return nil, fmt.Errorf("%s: no sites defined", path)
