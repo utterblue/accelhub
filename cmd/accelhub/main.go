@@ -5,10 +5,13 @@
 // 全程不终止、不解密 HTTPS。
 //
 // 用法:
-//   accelhub                       # 启动 Web 管理界面(127.0.0.1:8787)
+//   accelhub                       # 前台启动 Web 管理界面(127.0.0.1:8787)
+//   accelhub -action web           # 同上
 //   accelhub -action enable        # CLI:测速并写入 hosts
 //   accelhub -action disable       # CLI:还原 hosts
 //   accelhub -action status        # CLI:查看当前状态
+//   accelhub -action service -install    # 安装开机自启服务(Windows 服务 / Linux systemd)
+//   accelhub -action service -uninstall  # 卸载服务
 package main
 
 import (
@@ -21,20 +24,24 @@ import (
 	"accelhub/internal/config"
 	"accelhub/internal/hosts"
 	"accelhub/internal/speedtest"
+
+	"github.com/kardianos/service"
 )
 
 func main() {
 	var (
 		configPath string
-		siteSel    string
-		action     string
-		hostsPath  string
-		addr       string
-		logFile    string
+		siteSel   string
+		action    string
+		hostsPath string
+		addr      string
+		logFile   string
+		serviceOp string
 	)
 	flag.StringVar(&configPath, "config", "config/domains.yaml", "域名清单路径")
 	flag.StringVar(&siteSel, "site", "all", "站点:github | dockerhub | all(CLI enable)")
-	flag.StringVar(&action, "action", "web", "动作:web | enable | disable | status")
+	flag.StringVar(&action, "action", "web", "动作:web | enable | disable | status | service")
+	flag.StringVar(&serviceOp, "service-op", "", "服务操作:install | uninstall(start/stop 由服务管理器控制)")
 	flag.StringVar(&hostsPath, "hosts", "", "hosts 文件路径(默认按系统自动选择)")
 	flag.StringVar(&addr, "addr", "127.0.0.1:8787", "Web 界面监听地址(仅回环)")
 	flag.StringVar(&logFile, "logfile", "", "日志文件路径(可选)")
@@ -44,24 +51,25 @@ func main() {
 		hostsPath = hosts.DefaultPath()
 	}
 
-	if err := run(configPath, siteSel, action, hostsPath, addr, logFile); err != nil {
+	if err := run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile); err != nil {
 		fmt.Fprintln(os.Stderr, "错误:", err)
 		os.Exit(1)
 	}
 }
 
-func run(configPath, siteSel, action, hostsPath, addr, logFile string) error {
+func run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile string) error {
 	switch action {
-	case "web", "":
-		return runWeb(configPath, hostsPath, addr, logFile)
+	case "service":
+		return runServiceOp(serviceOp, configPath, hostsPath, addr, logFile)
 	case "enable", "disable", "status":
 		return runCLI(configPath, siteSel, action, hostsPath)
-	default:
-		return fmt.Errorf("未知动作 %q(可选:web / enable / disable / status)", action)
+	default: // web / ""
+		return runWeb(configPath, hostsPath, addr, logFile)
 	}
 }
 
-// runWeb 启动 Web 管理界面。
+// ---- Web 模式 ----
+
 func runWeb(configPath, hostsPath, addr, logFile string) error {
 	srv, err := api.New(addr, configPath, hostsPath, logFile)
 	if err != nil {
@@ -71,9 +79,9 @@ func runWeb(configPath, hostsPath, addr, logFile string) error {
 	return srv.Start()
 }
 
-// runCLI CLI 模式(enable / disable / status)。
+// ---- CLI 模式 ----
+
 func runCLI(configPath, siteSel, action, hostsPath string) error {
-	// disable / status 不依赖域名清单
 	if action == "disable" {
 		return actionDisable(hostsPath)
 	}
@@ -107,7 +115,7 @@ func actionEnable(hostsPath string, sites []config.Site) error {
 	entries := map[string]string{}
 	for _, site := range sites {
 		for _, d := range config.EnabledDomains(site) {
-			cands, err := collectorCollect(d.Name)
+			cands, err := collector.Collect(d.Name)
 			if err != nil {
 				fmt.Printf("✗ %-38s 采集失败: %v\n", d.Name, err)
 				continue
@@ -159,9 +167,78 @@ func actionStatus(hostsPath string, sites []config.Site) error {
 	return nil
 }
 
-func collectorCollect(domain string) ([]collector.Candidate, error) {
-	// 引 internal/collector(避免与本文件别名冲突)
-	return collector.Collect(domain)
+// ---- 服务模式(Windows 服务 / Linux systemd) ----
+
+// serviceProgram 实现 service.Interface:服务启动时拉起 Web 界面。
+type serviceProgram struct {
+	configPath string
+	hostsPath  string
+	addr       string
+	logFile    string
+	server     *api.Server
+}
+
+func (p *serviceProgram) Start(_ service.Service) error {
+	srv, err := api.New(p.addr, p.configPath, p.hostsPath, p.logFile)
+	if err != nil {
+		return err
+	}
+	p.server = srv
+	go func() {
+		// 服务模式下 Web 界面绑定回环,供本机浏览器访问
+		_ = srv.Start()
+	}()
+	return nil
+}
+
+func (p *serviceProgram) Stop(_ service.Service) error {
+	if p.server != nil {
+		// Server 当前为阻塞式实现;服务停止时由 SCM/systemd 终止进程,
+		// hosts 标记块保持最后状态(加速持续生效),关闭加速请用 Web 界面。
+	}
+	return nil
+}
+
+func runServiceOp(serviceOp, configPath, hostsPath, addr, logFile string) error {
+	prg := &serviceProgram{
+		configPath: configPath,
+		hostsPath:  hostsPath,
+		addr:       addr,
+		logFile:    logFile,
+	}
+	svcConfig := &service.Config{
+		Name:        "AccelHub",
+		DisplayName: "AccelHub — GitHub & Docker Hub 加速",
+		Description: "hosts 直连加速 GitHub 与 Docker Hub(不解密 HTTPS),提供本机 Web 管理界面。",
+		UserName:    "LocalSystem",
+		Option:      map[string]interface{}{service.StartType: service.ServiceStartAutomatic},
+	}
+	s, err := service.New(prg, svcConfig)
+	if err != nil {
+		return err
+	}
+
+	switch serviceOp {
+	case "install":
+		if err := s.Install(); err != nil {
+			return fmt.Errorf("安装服务(需要管理员/root 权限): %w", err)
+		}
+		fmt.Println("服务已安装。启动服务:", svcConfig.Name)
+		return s.Start()
+	case "uninstall":
+		_ = s.Stop()
+		if err := s.Uninstall(); err != nil {
+			return fmt.Errorf("卸载服务: %w", err)
+		}
+		fmt.Println("服务已卸载。")
+		return nil
+	case "":
+		// 无操作参数:作为服务运行时由 SCM/systemd 调用 Start;
+		// 前台运行时 s.Run() 直接启动程序(两种形态同一入口)
+		return s.Run()
+	default:
+		return fmt.Errorf("未知服务操作 %q(可选:install / uninstall)", serviceOp)
+	}
 }
 
 func candidateIPs(cands []collector.Candidate) []string {
