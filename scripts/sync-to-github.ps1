@@ -1,6 +1,8 @@
 ﻿# sync-to-github.ps1
-# 认证完成后一键:创建 utterblue/accelhub 仓库并通过 GitHub API 同步全部文件。
-# 本机未安装 git,故走 gh api contents 接口逐文件上传(首次同步,文件均为新建)。
+# 一键:创建/复用 utterblue/accelhub 仓库并通过 GitHub API 同步全部文件。
+# 本机未安装 git,故走 gh api contents 接口逐文件上传。
+# 大文件(base64 超过 ~20KB)会超 Windows 命令行长度上限,统一用 --input JSON 请求体;
+# 更新已存在文件时自动携带其 sha(GET 404 即新建文件)。
 #
 # 用法(在仓库父目录执行):
 #   powershell -ExecutionPolicy Bypass -File accelhub\scripts\sync-to-github.ps1
@@ -29,9 +31,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "仓库已存在,继续同步文件。"
 }
 
-# 2. 遍历全部文件,经 contents API 上传。
-#    大文件(base64 超过 ~20KB)会超 Windows 命令行长度上限,
-#    故统一改用 --input JSON 请求体上传。
+# 2. 遍历全部文件,经 contents API 上传
 $files = Get-ChildItem -LiteralPath $root -Recurse -File |
     Where-Object { $_.FullName -notmatch '\\\.git\\' }
 
@@ -41,9 +41,20 @@ foreach ($f in $files) {
     $i++
     $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
     $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
-    $body = @{ message = "sync: $rel"; content = $content } | ConvertTo-Json
+
+    # 更新已存在文件需携带其 sha;GET 失败(404)说明是新建文件
+    $sha = $null
+    gh api "repos/$Owner/$Repo/contents/$rel" *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $sha = (gh api "repos/$Owner/$Repo/contents/$rel" | ConvertFrom-Json).sha
+    }
+
+    $bodyHash = @{ message = "sync: $rel"; content = $content }
+    if ($sha) { $bodyHash.sha = $sha }
+    $body = $bodyHash | ConvertTo-Json
     $tmp = Join-Path $env:TEMP "accelhub-body-$i.json"
     [IO.File]::WriteAllText($tmp, $body, [System.Text.UTF8Encoding]::new($false))
+
     gh api "repos/$Owner/$Repo/contents/$rel" --method PUT --input $tmp *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Error "上传失败:$rel"
