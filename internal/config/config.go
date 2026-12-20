@@ -3,9 +3,16 @@
 // 域名清单外置于配置文件,便于增删域名而不改动代码。
 package config
 
+import (
+	"fmt"
+	"os"
+
+	"gopkg.in/yaml.v3"
+)
+
 // Site 一个加速站点(GitHub / Docker Hub)。
 type Site struct {
-	Name    string   `yaml:"-"`
+	Name    string   `yaml:"name"`
 	Enabled bool     `yaml:"enabled"`
 	Domains []Domain `yaml:"domains"`
 }
@@ -16,8 +23,46 @@ type Domain struct {
 	Purpose string `yaml:"purpose"`
 }
 
-// Load 解析域名清单文件。
+// Load 解析域名清单文件,返回按文件顺序排列的站点列表。
 func Load(path string) ([]Site, error) {
-	// TODO(M1): 实现 YAML 解析与校验。
-	return nil, nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var doc struct {
+		Sites []Site `yaml:"sites"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(doc.Sites) == 0 {
+		return nil, fmt.Errorf("%s: no sites defined", path)
+	}
+	for i, s := range doc.Sites {
+		if s.Name == "" {
+			return nil, fmt.Errorf("%s: site #%d missing name", path, i)
+		}
+		if len(s.Domains) == 0 {
+			return nil, fmt.Errorf("%s: site %s has no domains", path, s.Name)
+		}
+		seen := map[string]bool{}
+		for _, d := range s.Domains {
+			if d.Name == "" {
+				return nil, fmt.Errorf("%s: site %s has domain with empty name", path, s.Name)
+			}
+			if seen[d.Name] {
+				return nil, fmt.Errorf("%s: site %s duplicates domain %s", path, s.Name, d.Name)
+			}
+			seen[d.Name] = true
+		}
+	}
+	return doc.Sites, nil
+}
+
+// EnabledDomains 返回指定站点启用的域名列表。
+func EnabledDomains(s Site) []Domain {
+	if !s.Enabled {
+		return nil
+	}
+	return s.Domains
 }
