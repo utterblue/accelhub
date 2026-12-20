@@ -1,0 +1,59 @@
+# AccelHub
+
+GitHub 与 Docker Hub 访问加速工具(Windows / 飞牛 OS 双平台)。
+
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20fnOS-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![lang](https://img.shields.io/badge/lang-Go-00ADD8)
+
+## 是什么
+
+AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速度与可用性：
+
+- 从系统 DNS 与多个 DoH 来源并发采集候选 IP,实测 TCP/TLS 延迟后选优写入系统 hosts;
+- 工作在 DNS/IP 层,**不终止、不解密 HTTPS**,TLS 证书校验不受影响,无中间人风险;
+- Windows 与飞牛 OS(fnOS)同一套代码;fnOS 无头模式以 Web 界面管理(仅绑定 127.0.0.1);
+- 一键关闭并完整还原 hosts,不留残留。
+
+> 原理详见 [docs/软件开发说明书.md](docs/软件开发说明书.md)。
+
+## 加速范围
+
+| 站点 | 域名数 | 覆盖 |
+|---|---|---|
+| GitHub | 9 | 主页/clone、API、raw、Release 下载、codeload、静态资源、Gist |
+| Docker Hub | 5 | registry API、认证、blob 下载、Web 管理页 |
+
+域名清单外置于 [config/domains.yaml](config/domains.yaml),可自行增删。
+
+## 构建
+
+```bash
+# Windows x64
+GOOS=windows GOARCH=amd64 go build -o dist/accelhub.exe ./cmd/accelhub
+
+# fnOS(Debian 系)
+GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/accelhub-amd64 ./cmd/accelhub
+GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/accelhub-arm64 ./cmd/accelhub
+```
+
+## 目录结构
+
+```
+accelhub/
+├── cmd/accelhub/      # 程序入口
+├── internal/
+│   ├── config/        # 域名清单与设置加载
+│   ├── collector/     # IP 采集(系统 DNS + DoH)
+│   ├── speedtest/     # 并发测速引擎
+│   ├── hosts/         # hosts 标记块管理(备份/原子写/还原)
+│   ├── api/           # Web 管理界面 HTTP API(loopback)
+│   └── log/           # 本地日志
+├── ui/                # Web 界面(go:embed 内嵌)
+├── config/            # domains.yaml 域名清单
+└── docs/              # 设计文档
+```
+
+## 安全说明
+
+- 管理界面仅监听 127.0.0.1:8787;远程访问请经 fnOS 安全入口转发并启用 Token;
+- 无遥测、无上报,数据不出本机;
+- 测速仅建立 TCP/TLS 握手与 HEAD 请求,无副作用。
