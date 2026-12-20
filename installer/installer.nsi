@@ -30,7 +30,7 @@ Section "安装 AccelHub" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "${ACCelHUB_EXE}"
-  File /r "..\config"
+  File /r "..\assets"
 
   ; 安装目录写注册表(升级/卸载定位)
   WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
@@ -41,7 +41,7 @@ Section "安装 AccelHub" SecMain
 
   ; 安装 Windows 服务(安装器已提权,直接执行)
   DetailPrint "安装 Windows 服务 ${SVC_NAME} …"
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" -action service -service-op install -config "$INSTDIR\config\domains.yaml"'
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" -action service -service-op install -config "$INSTDIR\assets\domains.yaml"'
   Pop $0
   IntCmp $0 0 +3
   DetailPrint "服务安装失败(代码 $0),可稍后手动启用加速"
@@ -71,12 +71,12 @@ Section "Uninstall"
   DetailPrint "停止并卸载服务 ${SVC_NAME} …"
   nsExec::ExecToLog "net stop ${SVC_NAME}"
   Pop $0
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" -action service -service-op uninstall -config "$INSTDIR\config\domains.yaml"'
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" -action service -service-op uninstall -config "$INSTDIR\assets\domains.yaml"'
   Pop $0
 
   ; 3. 清理文件与快捷方式
   Delete "$INSTDIR\${APP_EXE}"
-  RMDir /r "$INSTDIR\config"
+  RMDir /r "$INSTDIR\assets"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
