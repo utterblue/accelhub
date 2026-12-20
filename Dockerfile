@@ -1,4 +1,6 @@
-# AccelHub 多阶段构建:静态 Go 二进制 + distroless 运行层(无 shell、无包管理器,攻击面最小)
+# AccelHub 多阶段构建:静态 Go 二进制 + scratch 运行层
+# scratch 无需拉取任何基础镜像(镜像加速仅作用于构建层 golang),
+# 运行层只含静态二进制与域名清单 —— 体积最小、无 shell、无包管理器。
 # syntax=docker/dockerfile:1
 
 # ---- 构建层 ----
@@ -10,12 +12,12 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/accelhub ./cmd/accelhub
 
 # ---- 运行层 ----
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM scratch
 COPY --from=build /out/accelhub /accelhub
 COPY config/domains.yaml /config/domains.yaml
 
-# 容器内监听 0.0.0.0(由 -p 映射到宿主机);宿主机 hosts 通过绑定挂载直通容器
+# 注意:容器需 root 写权限 —— fnOS 部署时宿主机 /etc/hosts(root 属主)
+# 绑定挂载进容器,由容器写入加速条目。管理界面仍只绑定回环端口。
 EXPOSE 8787
-USER nonroot:nonroot
 ENTRYPOINT ["/accelhub"]
 CMD ["-addr", "0.0.0.0:8787", "-config", "/config/domains.yaml"]
