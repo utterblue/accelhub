@@ -1,0 +1,20 @@
+# 构建产物
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go
+/vendor/
+
+# 编辑器/系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地数据
+*.log
+*.bak
+data/
