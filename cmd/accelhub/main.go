@@ -5,16 +5,17 @@
 // 全程不终止、不解密 HTTPS。
 //
 // 用法:
-//   accelhub                       # 前台启动 Web 管理界面(127.0.0.1:8787)
-//   accelhub -action web           # 同上
+//   accelhub                       # Windows:原生窗口内嵌 UI;Linux:Web 服务(127.0.0.1:8787)
 //   accelhub -action enable        # CLI:测速并写入 hosts
 //   accelhub -action disable       # CLI:还原 hosts
 //   accelhub -action status        # CLI:查看当前状态
-//   accelhub -action service -install    # 安装开机自启服务(Windows 服务 / Linux systemd)
-//   accelhub -action service -uninstall  # 卸载服务
+//   accelhub -action service -service-op install    # 安装开机自启服务
+//   accelhub -action service -service-op uninstall  # 卸载服务
+//   accelhub -elevated-worker <file>   # (内部)UAC 提权子进程:执行 hosts 操作
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -28,23 +29,26 @@ import (
 	"accelhub/internal/hosts"
 	"accelhub/internal/speedtest"
 
+	"github.com/jchv/go-webview2"
 	"github.com/kardianos/service"
 )
 
 func main() {
 	var (
-		configPath string
-		siteSel   string
-		action    string
-		hostsPath string
-		addr      string
-		logFile   string
-		serviceOp string
+		configPath       string
+		siteSel         string
+		action          string
+		hostsPath       string
+		addr            string
+		logFile         string
+		serviceOp       string
+		elevatedWorker  string
 	)
 	flag.StringVar(&configPath, "config", "assets/domains.yaml", "域名清单路径(缺失时自动使用内嵌副本)")
 	flag.StringVar(&siteSel, "site", "all", "站点:github | dockerhub | all(CLI enable)")
 	flag.StringVar(&action, "action", "web", "动作:web | enable | disable | status | service")
-	flag.StringVar(&serviceOp, "service-op", "", "服务操作:install | uninstall(start/stop 由服务管理器控制)")
+	flag.StringVar(&serviceOp, "service-op", "", "服务操作:install | uninstall")
+	flag.StringVar(&elevatedWorker, "elevated-worker", "", "内部:提权子进程执行 hosts 操作后的 payload 文件")
 	flag.StringVar(&hostsPath, "hosts", "", "hosts 文件路径(默认按系统自动选择)")
 	flag.StringVar(&addr, "addr", "127.0.0.1:8787", "Web 界面监听地址(仅回环)")
 	flag.StringVar(&logFile, "logfile", "", "日志文件路径(可选)")
@@ -52,6 +56,15 @@ func main() {
 
 	if hostsPath == "" {
 		hostsPath = hosts.DefaultPath()
+	}
+
+	// 提权子进程模式:完成 hosts 操作后退出(由 api 层发起)
+	if elevatedWorker != "" {
+		if err := runElevatedWorker(elevatedWorker); err != nil {
+			fmt.Fprintln(os.Stderr, "错误:", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if err := run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile); err != nil {
@@ -71,29 +84,80 @@ func run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile string
 	}
 }
 
-// ---- Web 模式 ----
+// ---- Web / 桌面窗口模式 ----
 
 func runWeb(configPath, hostsPath, addr, logFile string) error {
 	srv, err := api.New(addr, configPath, hostsPath, logFile)
 	if err != nil {
 		return err
 	}
-	// 单文件体验:前台运行时自动打开浏览器到管理界面
-	go openBrowser(addr)
+
+	// Windows:原生窗口内嵌 UI(WebView2);服务/无头环境回退为浏览器
+	if runtime.GOOS == "windows" {
+		go func() { _ = srv.Start() }()
+		time.Sleep(600 * time.Millisecond) // 等服务就绪
+		return runDesktopWindow(addr)
+	}
+
 	fmt.Printf("AccelHub Web 界面: http://%s\n", addr)
 	return srv.Start()
 }
 
-// openBrowser 打开本机浏览器(仅前台运行时使用;服务模式不弹窗)。
+// runDesktopWindow 以 WebView2 原生窗口展示管理界面(单文件体验)。
+// HTTP 服务已由调用方 goroutine 启动;窗口关闭即退出。
+// 需要 WebView2 Runtime(Windows 10/11 通常已随 Edge 预装)。
+func runDesktopWindow(addr string) error {
+	w := webview2.New(false)
+	defer w.Destroy()
+
+	w.SetTitle("AccelHub — GitHub & Docker Hub 加速")
+	w.SetSize(1120, 760, webview2.HintFixed)
+	w.Navigate("http://" + addr)
+	w.Run() // 阻塞直至窗口关闭
+	return nil
+}
+
+// openBrowser 打开本机浏览器(回退路径)。
 func openBrowser(addr string) {
-	// 等待服务就绪再打开
-	time.Sleep(800 * time.Millisecond)
 	url := "http://" + addr
 	if runtime.GOOS == "windows" {
 		_ = exec.Command("cmd", "/c", "start", "", url).Start()
 	} else {
 		_ = exec.Command("xdg-open", url).Start()
 	}
+}
+
+// runElevatedWorker 提权子进程:读取 payload 文件,执行 hosts 操作,写回结果。
+func runElevatedWorker(payloadFile string) error {
+	data, err := os.ReadFile(payloadFile)
+	if err != nil {
+		return err
+	}
+	var p struct {
+		Op     string            `json:"op"`
+		Path   string            `json:"path"`
+		Entries map[string]string `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+
+	var opErr error
+	switch p.Op {
+	case "write":
+		opErr = hosts.Write(p.Path, p.Entries)
+	case "remove":
+		opErr = hosts.Remove(p.Path)
+	default:
+		return fmt.Errorf("未知提权操作 %q", p.Op)
+	}
+
+	result := map[string]any{"result": "done"}
+	if opErr != nil {
+		result["error"] = opErr.Error()
+	}
+	out, _ := json.Marshal(result)
+	return os.WriteFile(payloadFile, out, 0o644)
 }
 
 // ---- CLI 模式 ----
@@ -192,7 +256,6 @@ type serviceProgram struct {
 	hostsPath  string
 	addr       string
 	logFile    string
-	server     *api.Server
 }
 
 func (p *serviceProgram) Start(_ service.Service) error {
@@ -200,20 +263,14 @@ func (p *serviceProgram) Start(_ service.Service) error {
 	if err != nil {
 		return err
 	}
-	p.server = srv
 	go func() {
-		// 服务模式下 Web 界面绑定回环,供本机浏览器访问
-		_ = srv.Start()
+		_ = srv.Start() // 服务模式下 Web 界面绑定回环,供本机浏览器访问
 	}()
 	return nil
 }
 
 func (p *serviceProgram) Stop(_ service.Service) error {
-	if p.server != nil {
-		// Server 当前为阻塞式实现;服务停止时由 SCM/systemd 终止进程,
-		// hosts 标记块保持最后状态(加速持续生效),关闭加速请用 Web 界面。
-	}
-	return nil
+	return nil // 进程由 SCM/systemd 终止;hosts 标记块保持最后状态
 }
 
 func runServiceOp(serviceOp, configPath, hostsPath, addr, logFile string) error {
@@ -250,8 +307,6 @@ func runServiceOp(serviceOp, configPath, hostsPath, addr, logFile string) error 
 		fmt.Println("服务已卸载。")
 		return nil
 	case "":
-		// 无操作参数:作为服务运行时由 SCM/systemd 调用 Start;
-		// 前台运行时 s.Run() 直接启动程序(两种形态同一入口)
 		return s.Run()
 	default:
 		return fmt.Errorf("未知服务操作 %q(可选:install / uninstall)", serviceOp)
