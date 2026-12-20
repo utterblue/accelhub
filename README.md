@@ -52,6 +52,19 @@ accelhub/
 └── docs/              # 设计文档
 ```
 
+## Docker 部署(飞牛 OS)
+
+宿主机 `/etc/hosts` 绑定挂载进容器,容器内测速选优写入后**宿主机立即生效**:
+
+```bash
+docker run -d --name accelhub --restart unless-stopped \
+  -p 127.0.0.1:8787:8787 \
+  -v /etc/hosts:/etc/hosts \
+  utterblueme/accelhub:latest
+```
+
+或 `docker compose up -d`(见 `docker-compose.yml`)。详见 [docs/docker-deploy.md](docs/docker-deploy.md)。
+
 ## 安全说明
 
 - 管理界面仅监听 127.0.0.1:8787;远程访问请经 fnOS 安全入口转发并启用 Token;
