@@ -24,7 +24,7 @@ docker pull ghcr.io/utterblue/accelhub:latest
 
 # 2. 运行(宿主机 hosts 直通容器)
 docker run -d --name accelhub --restart unless-stopped \
-  -p 127.0.0.1:8787:8787 \
+  -p 8787:8787 \
   -v /etc/hosts:/etc/hosts \
   ghcr.io/utterblue/accelhub:latest
 ```
@@ -37,12 +37,11 @@ docker compose up -d
 
 ## 访问管理界面
 
-- 本机:`http://127.0.0.1:8787`
-- 远程:经 fnOS 自带的安全入口/反向代理转发到 8787(**不要把 8787
-  直接暴露公网**;Token 鉴权在后续版本提供)
+- 本机/局域网:`http://<NAS-IP>:8787`(compose 默认 `- 8787:8787`,直接绑定所有网卡,便于部署)
+- 公网访问:请经 fnOS 自带的安全入口/反向代理转发并加鉴权(**管理界面暂无 Token 鉴权,直接暴露公网有风险**)
 
 > **端口修改**:容器内的管理端口由端口映射与启动参数决定,网页"关于"页里的
-> 端口修改卡片在容器环境中会被锁定。需要换端口时,同时修改 `-p 127.0.0.1:8787:8787`
+> 端口修改卡片在容器环境中会被锁定。需要换端口时,同时修改 `-p 8787:8787`
 > (或 compose 的 `ports`)与启动参数 `-addr 0.0.0.0:8787` 为同一端口后重启容器。
 
 ## 权限说明
@@ -62,13 +61,16 @@ docker compose pull && docker compose up -d
 
 ## 镜像来源
 
-- GitHub Container Registry(当前默认):`ghcr.io/utterblue/accelhub:latest`,公开可匿名拉取,多架构
-- Docker Hub(备用):`utterblueme/accelhub:latest`
+**主镜像(GHCR,推荐)**:`ghcr.io/utterblue/accelhub:latest`(或 `:v1.2.0`)
+—— 公开可匿名拉取、真多架构(amd64+arm64 一个标签),随 `v*` 版本自动更新。
 
-推送 `v*` 标签后由 GitHub Actions 自动构建并推送。若需同步 Docker Hub,
+**同步镜像(Docker Hub,备用)**:`utterblueme/accelhub:latest` / `:1.2.0`——
+与 GHCR 同源代码,经 CI 双推或下方脚本同步保持一致;网络不便访问 GHCR 时使用。
+
+推送 `v*` 标签后由 GitHub Actions 自动构建并推送 GHCR。若要 Docker Hub 自动同步,
 在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加
 `DOCKERHUB_USERNAME`(utterblueme)与 `DOCKERHUB_TOKEN`(Docker Hub Access Token),
-再重新运行 Release & Docker 工作流即可。
+之后每次发布两边自动一致;未配置时用下方脚本手动同步。
 
 ## 一键同步到 Docker Hub
 
