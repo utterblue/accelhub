@@ -18,13 +18,16 @@ fnOS 宿主机 /etc/hosts  ←── 绑定挂载 ──→  容器 /etc/hosts
 
 ```bash
 # 1. 拉取镜像
+# x86_64 服务器(大多数 fnOS NAS):
 docker pull utterblueme/accelhub:latest
+# ARM64 NAS(树莓派/ARM 主机等):
+docker pull utterblueme/accelhub:arm64
 
 # 2. 运行(宿主机 hosts 直通容器)
 docker run -d --name accelhub --restart unless-stopped \
   -p 127.0.0.1:8787:8787 \
   -v /etc/hosts:/etc/hosts \
-  utterblueme/accelhub:latest
+  utterblueme/accelhub:latest   # ARM 请改为 :arm64
 ```
 
 或用 compose(见仓库根 `docker-compose.yml`):
@@ -51,10 +54,13 @@ docker compose up -d
 docker compose pull && docker compose up -d
 ```
 
+> **架构说明**:`latest` 为 amd64 镜像;x86_64 服务器直接使用,
+> ARM64 NAS 请在 compose 中将镜像改为 `utterblueme/accelhub:arm64`。
+
 ## 自建于 Docker Hub
 
 ```bash
-# 构建并推送(支持多架构:amd64 + arm64)
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t utterblueme/accelhub:latest --push .
+# 在仓库根目录执行(脚本已处理 amd64/arm64 分别构建与推送,
+# latest 指向 amd64;网络受限环境同样适用)
+powershell -ExecutionPolicy Bypass -File scripts\push-dockerhub.ps1
 ```
