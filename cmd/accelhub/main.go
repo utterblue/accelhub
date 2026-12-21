@@ -19,7 +19,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"time"
 
@@ -29,7 +28,6 @@ import (
 	"accelhub/internal/hosts"
 	"accelhub/internal/speedtest"
 
-	"github.com/jchv/go-webview2"
 	"github.com/kardianos/service"
 )
 
@@ -101,30 +99,6 @@ func runWeb(configPath, hostsPath, addr, logFile string) error {
 
 	fmt.Printf("AccelHub Web 界面: http://%s\n", addr)
 	return srv.Start()
-}
-
-// runDesktopWindow 以 WebView2 原生窗口展示管理界面(单文件体验)。
-// HTTP 服务已由调用方 goroutine 启动;窗口关闭即退出。
-// 需要 WebView2 Runtime(Windows 10/11 通常已随 Edge 预装)。
-func runDesktopWindow(addr string) error {
-	w := webview2.New(false)
-	defer w.Destroy()
-
-	w.SetTitle("AccelHub — GitHub & Docker Hub 加速")
-	w.SetSize(1120, 760, webview2.HintFixed)
-	w.Navigate("http://" + addr)
-	w.Run() // 阻塞直至窗口关闭
-	return nil
-}
-
-// openBrowser 打开本机浏览器(回退路径)。
-func openBrowser(addr string) {
-	url := "http://" + addr
-	if runtime.GOOS == "windows" {
-		_ = exec.Command("cmd", "/c", "start", "", url).Start()
-	} else {
-		_ = exec.Command("xdg-open", url).Start()
-	}
 }
 
 // runElevatedWorker 提权子进程:读取 payload 文件,执行 hosts 操作,写回结果。
@@ -285,7 +259,7 @@ func runServiceOp(serviceOp, configPath, hostsPath, addr, logFile string) error 
 		DisplayName: "AccelHub — GitHub & Docker Hub 加速",
 		Description: "hosts 直连加速 GitHub 与 Docker Hub(不解密 HTTPS),提供本机 Web 管理界面。",
 		UserName:    "LocalSystem",
-		Option:      map[string]interface{}{service.StartType: service.ServiceStartAutomatic},
+		Option:      map[string]interface{}{"StartType": "automatic"},
 	}
 	s, err := service.New(prg, svcConfig)
 	if err != nil {
