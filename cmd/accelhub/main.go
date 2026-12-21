@@ -166,10 +166,12 @@ func runCLI(configPath, siteSel, action, hostsPath string) error {
 }
 
 // actionEnable 对选中站点的全部域名测速选优并写入 hosts。
+// 注意:遍历 site.Domains 而非 EnabledDomains —— CLI 显式请求开启,
+// 站点开关是运行时状态,配置中的 enabled 仅是初始默认值。
 func actionEnable(hostsPath string, sites []config.Site) error {
 	entries := map[string]string{}
 	for _, site := range sites {
-		for _, d := range config.EnabledDomains(site) {
+		for _, d := range site.Domains {
 			cands, err := collector.Collect(d.Name)
 			if err != nil {
 				fmt.Printf("✗ %-38s 采集失败: %v\n", d.Name, err)
