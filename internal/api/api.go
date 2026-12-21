@@ -48,6 +48,7 @@ type siteStatus struct {
 	Domains  []domainStatus `json:"domains"`
 	AvgMS    int            `json:"avgMs"`     // 平均延迟
 	LastTest string         `json:"lastTest"`  // RFC3339
+	Testing  bool           `json:"testing"`   // 正在测速中
 }
 
 // Version 当前版本号(构建时经 -ldflags "-X accelhub/internal/api.Version=..." 注入;
@@ -69,6 +70,7 @@ type Server struct {
 	results map[string]speedtest.Result // 域名 -> 最近测速结果
 	lastAt  map[string]time.Time
 	enabled map[string]bool // site -> enabled
+	testing map[string]bool // site -> 正在测速
 
 	handler http.Handler
 	httpMu  sync.Mutex
@@ -95,6 +97,7 @@ func New(addr, configPath, hostsPath, logFile string) (*Server, error) {
 		results:   map[string]speedtest.Result{},
 		lastAt:    map[string]time.Time{},
 		enabled:   map[string]bool{},
+		testing:   map[string]bool{},
 	}
 	for _, site := range sites {
 		s.enabled[site.Name] = site.Enabled
@@ -202,6 +205,7 @@ func (s *Server) writeState(w http.ResponseWriter) {
 			Enabled:  s.enabled[site.Name],
 			Mode:     "off",
 			LastTest: "",
+			Testing:  s.testing[site.Name],
 			Domains:  make([]domainStatus, 0, len(site.Domains)),
 		}
 		if s.enabled[site.Name] {
@@ -415,6 +419,16 @@ func (s *Server) measureSite(siteName string) error {
 	if site == nil {
 		return fmt.Errorf("unknown site %q", siteName)
 	}
+
+	// 标记测速中,供界面显示"测速中"而非"已生效"
+	s.mu.Lock()
+	s.testing[siteName] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.testing[siteName] = false
+		s.mu.Unlock()
+	}()
 
 	newEntries := map[string]string{}
 	newResults := map[string]speedtest.Result{}
