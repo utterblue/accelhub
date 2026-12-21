@@ -70,6 +70,8 @@ docker run -d --name accelhub --restart unless-stopped \
 
 推送 `v*` 标签后由 GitHub Actions 自动构建 Windows 程序并发布 Release(附 `accelhub.exe`),同时推送多架构 Docker 镜像到 GHCR;在仓库 Secrets 配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后会同步推送 Docker Hub。
 
+一键同步 Docker Hub:双击 `scripts\sync-dockerhub.cmd`(或执行 `powershell -ExecutionPolicy Bypass -File scripts\sync-dockerhub.ps1`),自动构建 amd64/arm64 多架构镜像并推送 `latest` 与当前 git 标签版本。
+
 ## Windows 安装
 
 NSIS 安装包一键完成:安装程序 → 安装 Windows 服务(开机自启)→ 启动服务 → 桌面快捷方式打开 Web 管理界面;卸载时自动还原 hosts 并卸载服务。

@@ -70,10 +70,24 @@ docker compose pull && docker compose up -d
 `DOCKERHUB_USERNAME`(utterblueme)与 `DOCKERHUB_TOKEN`(Docker Hub Access Token),
 再重新运行 Release & Docker 工作流即可。
 
-## 自建于 Docker Hub
+## 一键同步到 Docker Hub
 
-```bash
-# 在仓库根目录执行(脚本已处理 amd64/arm64 分别构建与推送,
-# latest 指向 amd64;网络受限环境同样适用)
-powershell -ExecutionPolicy Bypass -File scripts\push-dockerhub.ps1
+**方式一(推荐,双击即可)**:在项目 `scripts/` 目录双击 `sync-dockerhub.cmd`。
+
+脚本会自动:检测并启动 Docker Desktop → 检查 Docker Hub 登录(未登录则提示输入账号/Token)→
+读取最新 git 标签作为版本号 → 构建 `linux/amd64 + linux/arm64` 多架构镜像并推送
+`utterblueme/accelhub:latest` 与 `utterblueme/accelhub:<版本>`。
+若多架构推送因网络失败,会自动回退为逐架构构建 + `docker push`(此时 `latest`/版本标签为 amd64,ARM 请用 `:arm64`)。
+
+**方式二(命令行)**:
+
+```powershell
+# 在 accelhub 目录执行
+powershell -ExecutionPolicy Bypass -File scripts\sync-dockerhub.ps1
+# 指定版本标签 / 不使用缓存 / 只预览步骤
+powershell -ExecutionPolicy Bypass -File scripts\sync-dockerhub.ps1 -Tag v1.2.0 -NoCache
+powershell -ExecutionPolicy Bypass -File scripts\sync-dockerhub.ps1 -DryRun
 ```
+
+> 旧脚本名 `scripts\push-dockerhub.ps1` 保留并自动转发到 `sync-dockerhub.ps1`。
+> 需要本机 Docker Desktop 已安装且能访问 Docker Hub(登录凭据读取自 `~/.docker/config.json`)。
