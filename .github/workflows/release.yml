@@ -65,28 +65,45 @@ jobs:
       - name: Compute image tags
         id: tags
         run: |
-          TAGS="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:latest"
+          GHCR_TAGS="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:latest"
+          DOCKERHUB_TAGS=""
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAGS="${TAGS},ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:${GITHUB_REF_NAME}"
+            GHCR_TAGS="${GHCR_TAGS},ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:${GITHUB_REF_NAME}"
           fi
           if [[ -n "${DOCKERHUB_TOKEN}" ]]; then
-            TAGS="${TAGS},utterblueme/accelhub:latest"
+            DOCKERHUB_TAGS="utterblueme/accelhub:latest"
             if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
               # Docker Hub 版本 tag 去掉 v 前缀(v1.2.0 → 1.2.0)
               VERSION="${GITHUB_REF_NAME#v}"
-              TAGS="${TAGS},utterblueme/accelhub:${VERSION}"
+              DOCKERHUB_TAGS="${DOCKERHUB_TAGS},utterblueme/accelhub:${VERSION}"
             fi
           fi
-          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "Image tags: ${TAGS}"
+          echo "ghcr_tags=${GHCR_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "dockerhub_tags=${DOCKERHUB_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "GHCR tags: ${GHCR_TAGS}"
+          echo "Docker Hub tags: ${DOCKERHUB_TAGS}"
 
-      - name: Build and push multi-arch image
+      # GHCR 为主镜像源,推送必须成功
+      - name: Build and push multi-arch image (GHCR)
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ steps.tags.outputs.ghcr_tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Docker Hub 为同步镜像;token 权限不足等失败不阻塞 GHCR
+      - name: Build and push Docker Hub (best effort)
+        if: env.DOCKERHUB_TOKEN != ''
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.dockerhub_tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
