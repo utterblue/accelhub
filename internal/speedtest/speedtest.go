@@ -67,6 +67,7 @@ func tlsOK(domain, ip string) bool {
 }
 
 // Test 对一个域名测速并返回结果。cands 为候选 IP 列表。
+// timeout 3s:国际链路拥堵时 2s 易误判,放宽可提高成功率。
 func Test(domain string, cands []string) (Result, error) {
 	type scored struct {
 		ip   string
@@ -80,7 +81,7 @@ func Test(domain string, cands []string) (Result, error) {
 		wg.Add(1)
 		go func(i int, ip string) {
 			defer wg.Done()
-			lat, err := tcpLatency(ip, "443", 2*time.Second, 3)
+			lat, err := tcpLatency(ip, "443", 3*time.Second, 3)
 			if err != nil {
 				errs[i] = err
 				return
