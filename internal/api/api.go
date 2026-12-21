@@ -50,6 +50,10 @@ type siteStatus struct {
 	LastTest string         `json:"lastTest"`  // RFC3339
 }
 
+// Version 当前版本号(构建时经 -ldflags "-X accelhub/internal/api.Version=..." 注入;
+// 默认值供本地开发构建)。
+var Version = "dev"
+
 // Server 管理界面服务。
 type Server struct {
 	Addr      string
@@ -239,6 +243,7 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		"admin":    isAdmin(),
 		"addr":     s.ListenAddr(),
 		"docker":   inContainer(),
+		"version":  Version,
 	})
 }
 
