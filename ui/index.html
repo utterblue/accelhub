@@ -52,22 +52,19 @@
   .btn.primary{background:#238636;border-color:#238636;color:#fff;font-weight:600}
   .btn.danger{color:var(--red);border-color:rgba(248,81,73,.4)}
   .btn:disabled{opacity:.5;cursor:not-allowed}
-  .table-wrap{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  .table-wrap{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-top:20px}
+  .table-scroll{max-height:420px;overflow:auto}
   table{width:100%;border-collapse:collapse;font-size:13px}
-  th{text-align:left;color:var(--muted);font-weight:600;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--panel2);white-space:nowrap}
+  th{text-align:left;color:var(--muted);font-weight:600;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--panel2);white-space:sticky;top:0;position:relative;z-index:1}
   td{padding:10px 14px;border-bottom:1px solid var(--border)}
   tr:last-child td{border-bottom:none}
   td.domain{font-family:ui-monospace,Consolas,monospace}
   td.ip{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
-  .mini-switch{position:relative;width:34px;height:20px;display:inline-block}
-  .mini-switch input{opacity:0;width:0;height:0}
-  .mini-switch .slider{position:absolute;inset:0;background:var(--border);border-radius:20px;cursor:pointer;transition:.2s}
-  .mini-switch .slider::before{content:"";position:absolute;width:14px;height:14px;left:3px;top:3px;background:var(--muted);border-radius:50%;transition:.2s}
-  .mini-switch input:checked+.slider{background:var(--green-bg)}
-  .mini-switch input:checked+.slider::before{transform:translateX(14px);background:var(--green)}
   .tag{font-size:11px;padding:2px 8px;border-radius:20px;background:var(--panel2);color:var(--muted)}
   .tag.github{color:#e6edf3;background:rgba(255,255,255,.08)}
   .tag.docker{color:#58a6ff;background:var(--blue-bg)}
+  .tag.ok{color:var(--green);background:var(--green-bg)}
+  .tag.bad{color:var(--red);background:rgba(248,81,73,.12)}
   .empty{color:var(--dim);text-align:center;padding:40px 0}
   .log-box{background:#010409;border:1px solid var(--border);border-radius:var(--radius);padding:14px;font:12px/1.8 ui-monospace,Consolas,monospace;max-height:420px;overflow:auto;white-space:pre-wrap}
   .log-line .t{color:var(--dim)}.log-line .lvl{font-weight:700}
@@ -83,8 +80,7 @@
 <header>
   <div class="logo"><span class="mark">⚡</span> AccelHub</div>
   <nav>
-    <button data-tab="overview" class="active">总览</button>
-    <button data-tab="domains">域名明细</button>
+    <button data-tab="overview" class="active">加速总览</button>
     <button data-tab="logs">运行日志</button>
     <button data-tab="about">关于</button>
   </nav>
@@ -92,18 +88,19 @@
   <div class="host-tag">管理界面 · <b>127.0.0.1:8787</b></div>
 </header>
 <main>
+  <!-- 加速总览(含域名明细) -->
   <section class="page active" id="page-overview">
     <h2>加速总览</h2>
-    <p class="sub">开启后自动测速选优并写入系统 hosts(直连模式);关闭即还原。</p>
+    <p class="sub">开启后自动测速选优并写入系统 hosts(直连模式);关闭即还原。下方明细实时反映 hosts 中的真实生效状态。</p>
     <div class="grid" id="overview-grid"></div>
-  </section>
-  <section class="page" id="page-domains">
-    <h2>域名明细</h2>
-    <p class="sub">绿色 = 已写入 hosts 的当前 IP;延迟与备用 IP 来自最近一次测速。</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th>域名</th><th>当前 IP</th><th>延迟</th><th>备用 IP</th><th>状态</th></tr></thead>
-      <tbody id="domain-rows"></tbody>
-    </table></div>
+    <div class="table-wrap">
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>域名</th><th>当前 IP</th><th>延迟</th><th>备用 IP</th><th>真实生效</th></tr></thead>
+          <tbody id="domain-rows"></tbody>
+        </table>
+      </div>
+    </div>
   </section>
   <section class="page" id="page-logs">
     <h2>运行日志</h2>
@@ -112,7 +109,7 @@
   </section>
   <section class="page" id="page-about">
     <h2>关于 AccelHub</h2>
-    <p class="sub" id="about-sub">hosts 直连加速 · 不解密 HTTPS · 数据不出本机</p>
+    <p class="sub">hosts 直连加速 · 不解密 HTTPS · 数据不出本机</p>
     <div class="card">
       <p style="line-height:2;color:var(--muted)">
         AccelHub 通过 <b style="color:var(--text)">hosts 直连加速</b>工作:从系统 DNS 与多个 DoH 来源并发采集候选 IP,
@@ -120,17 +117,20 @@
         它工作在 DNS/IP 层,<b style="color:var(--text)">不终止、不解密 HTTPS</b>,TLS 证书校验不受影响,无中间人风险。
       </p>
       <div style="margin-top:14px" id="about-info"></div>
+      <div style="margin-top:14px;color:var(--dim);font-size:12.5px;line-height:2">
+        <b style="color:var(--muted)">作者 / 开发者</b>:utterblue · GitHub <span style="color:var(--blue)">github.com/utterblue</span><br>
+        <b style="color:var(--muted)">开源协议</b>:MIT · 欢迎 fork 与 PR
+      </div>
     </div>
   </section>
 </main>
-<div class="footer"><span>AccelHub v1.0.0 · MIT 协议开源</span><span id="foot-info"></span></div>
+<div class="footer"><span>AccelHub v1.1.0 · MIT 协议开源 · 作者 utterblue</span><span id="foot-info"></span></div>
 <div class="toast" id="toast"></div>
 <script>
 let STATE = null;
 
-// ---------- 基础 ----------
 const $ = s => document.querySelector(s);
-function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),2200); }
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),2600); }
 async function api(path, body){
   const opt = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
   const res = await fetch(path, opt);
@@ -147,22 +147,22 @@ function fmtTime(iso){
   return d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
 }
 
-// ---------- 渲染 ----------
 function renderOverview(sites){
   const grid = $('#overview-grid'); grid.innerHTML='';
   for(const st of sites){
+    const accelerated = st.domains.filter(d=>d.inHosts).length;
+    const avg = accelerated ? Math.round(st.domains.filter(d=>d.inHosts).reduce((s,d)=>s+d.latency,0)/accelerated) : 0;
     const card = document.createElement('div'); card.className='card';
-    const avg = st.domains.filter(d=>d.ip).length ? Math.round(st.domains.filter(d=>d.ip).reduce((s,d)=>s+d.latency,0)/st.domains.filter(d=>d.ip).length) : 0;
     card.innerHTML = `
       <div class="card-head">
         <div class="card-title">${st.name==='github'?'🐙 GitHub':'🐳 Docker Hub'}</div>
         <div style="display:flex;align-items:center;gap:12px">
-          <span class="pill ${st.enabled?'on':'off'}">${st.enabled?('hosts 已加速'):'未开启'}</span>
+          <span class="pill ${st.enabled?'on':'off'}">${st.enabled?('已开启 · 测速中/已生效'):'未开启'}</span>
           <label class="switch"><input type="checkbox" ${st.enabled?'checked':''} data-master="${st.name}"><span class="slider"></span></label>
         </div>
       </div>
       <div class="stats">
-        <div class="stat"><div class="k">已加速域名</div><div class="v">${st.domains.filter(d=>d.ip).length} <small>/ ${st.domains.length}</small></div></div>
+        <div class="stat"><div class="k">hosts 已生效域名</div><div class="v">${accelerated} <small>/ ${st.domains.length}</small></div></div>
         <div class="stat"><div class="k">平均延迟</div><div class="v ${latClass(avg)}">${avg}<small> ms</small></div></div>
         <div class="stat"><div class="k">生效模式</div><div class="v" style="font-size:14px">${st.enabled?'hosts 直连':'关闭'}</div></div>
         <div class="stat"><div class="k">上次测速</div><div class="v" style="font-size:13px">${fmtTime(st.lastTest)}</div></div>
@@ -176,8 +176,11 @@ function renderOverview(sites){
     sw.addEventListener('change', async ()=>{
       const site=sw.dataset.master, on=sw.checked;
       sw.disabled=true;
-      try{ await api('/api/toggle',{site,enabled:on}); toast((on?'已开启 ':'已关闭 ')+site+' 加速'); await loadState(); }
-      catch(e){ toast('操作失败: '+e.message); sw.checked=!on; }
+      try{
+        await api('/api/toggle',{site,enabled:on});
+        toast((on?'已开启 ':'已关闭 ')+site+' 加速'+(on?' · 正在测速写 hosts(可能需 UAC 授权)':''));
+        await loadState();
+      }catch(e){ toast('操作失败: '+e.message); sw.checked=!on; }
       sw.disabled=false;
     });
   });
@@ -196,11 +199,13 @@ function renderDomains(sites){
   sites.forEach(st=>{
     st.domains.forEach(d=>{
       const tr=document.createElement('tr');
+      // inHosts: hosts 文件中真实存在该条目 → 加速真实生效
+      const real = d.inHosts;
       tr.innerHTML=`<td class="domain">${d.name}</td>
-        <td class="ip">${d.ip||'未加速'}</td>
-        <td class="${latClass(d.latency)}">${d.latency?d.latency+' ms':'-'}</td>
-        <td class="ip">${d.backup||'-'}</td>
-        <td><span class="tag ${st.name==='github'?'github':'docker'}">${st.name==='github'?'GitHub':'Docker Hub'} · ${d.ok?'加速中':'未开启'}</span></td>`;
+          <td class="ip">${d.ip||'未加速'}</td>
+          <td class="${latClass(d.latency)}">${d.latency?d.latency+' ms':'-'}</td>
+          <td class="ip">${d.backup||'-'}</td>
+          <td><span class="tag ${real?'ok':'bad'}">${real?'已生效':'未生效'}</span></td>`;
       rows.appendChild(tr);
     });
   });
@@ -209,7 +214,8 @@ function renderDomains(sites){
 function renderAbout(state){
   $('#about-info').innerHTML = `
     <div class="stat"><div class="k">平台</div><div class="v" style="font-size:14px">${state.platform}</div></div>
-    <div class="stat"><div class="k">hosts 路径</div><div class="v" style="font-size:13px;font-family:Consolas,monospace">${state.hosts}</div></div>`;
+    <div class="stat"><div class="k">hosts 路径</div><div class="v" style="font-size:13px;font-family:Consolas,monospace">${state.hosts}</div></div>
+    <div class="stat"><div class="k">权限</div><div class="v" style="font-size:13px">${state.admin?'管理员(直接写 hosts)':'非管理员(UAC 提权写 hosts)'}</div></div>`;
   $('#foot-info').textContent = '管理界面仅绑定 127.0.0.1 · 数据不出本机';
 }
 
@@ -231,7 +237,6 @@ async function loadState(){
   renderAbout(STATE);
 }
 
-// ---------- 页签 ----------
 document.querySelectorAll('nav button').forEach(b=>{
   b.addEventListener('click',()=>{
     document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));
