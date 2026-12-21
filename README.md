@@ -11,6 +11,7 @@ AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速�
 - 从系统 DNS 与多个 DoH 来源并发采集候选 IP,实测 TCP/TLS 延迟后选优写入系统 hosts;
 - 工作在 DNS/IP 层,**不终止、不解密 HTTPS**,TLS 证书校验不受影响,无中间人风险;
 - Windows 与飞牛 OS(fnOS)同一套代码;fnOS 无头模式以 Web 界面管理(仅绑定 127.0.0.1);
+- 管理界面端口 `8787` 只是本机页面访问端口,**不是代理端口**,hosts 加速无需设置任何系统代理;可在界面"关于 → 管理界面端口"修改并持久化;
 - 一键关闭并完整还原 hosts,不留残留。
 
 > 原理详见 [docs/软件开发说明书.md](docs/软件开发说明书.md)。
@@ -27,8 +28,10 @@ AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速�
 ## 构建
 
 ```bash
-# Windows x64
-GOOS=windows GOARCH=amd64 go build -o dist/accelhub.exe ./cmd/accelhub
+# Windows x64(必须加 -H=windowsgui,否则启动时会弹出终端窗口)
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/accelhub.exe ./cmd/accelhub
+# 或使用构建脚本
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 
 # fnOS(Debian 系)
 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/accelhub-amd64 ./cmd/accelhub
@@ -71,12 +74,14 @@ NSIS 安装包一键完成:安装程序 → 安装 Windows 服务(开机自启)�
 
 ```bash
 # 构建安装包(NSIS)
-go build -o accelhub.exe ./cmd/accelhub
+powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
 makensis /DACCelHUB_EXE=<accelhub.exe 绝对路径> installer/installer.nsi
 # 产物:dist/accelhub-setup.exe(右键"以管理员身份运行"安装)
 ```
 
 安装后:`http://127.0.0.1:8787` 管理;服务名 `AccelHub`(services.msc 可查)。
+
+直接运行 `accelhub.exe` 时,程序会在启动阶段请求一次管理员授权(UAC)以写入系统 hosts;运行期间的开关、刷新 hosts 均直接生效,不再重复弹 UAC。端口设置保存在 `%AppData%\AccelHub\settings.json`。
 
 ## 安全说明
 

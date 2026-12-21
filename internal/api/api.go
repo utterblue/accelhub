@@ -12,10 +12,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,16 +52,24 @@ type siteStatus struct {
 
 // Server 管理界面服务。
 type Server struct {
-	Addr     string
+	Addr      string
 	hostsPath string
-	sites    []config.Site
-	log      *log.Logger
+	sites     []config.Site
+	log       *log.Logger
+
+	// SettingsFile 管理界面端口设置持久化文件路径(为空则不持久化)。
+	SettingsFile string
 
 	mu      sync.Mutex
-	entries map[string]string   // 域名 -> 当前 IP(全部已开启站点)
+	entries map[string]string           // 域名 -> 当前 IP(全部已开启站点)
 	results map[string]speedtest.Result // 域名 -> 最近测速结果
 	lastAt  map[string]time.Time
 	enabled map[string]bool // site -> enabled
+
+	handler http.Handler
+	httpMu  sync.Mutex
+	httpLn  net.Listener
+	httpSrv *http.Server
 }
 
 // New 创建服务。configPath 为域名清单路径。
@@ -84,11 +95,12 @@ func New(addr, configPath, hostsPath, logFile string) (*Server, error) {
 	for _, site := range sites {
 		s.enabled[site.Name] = site.Enabled
 	}
+	s.handler = s.routes()
 	return s, nil
 }
 
-// Start 阻塞启动 HTTP 服务。
-func (s *Server) Start() error {
+// routes 构建 HTTP 路由表。
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -104,9 +116,66 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/toggle", s.handleToggle)
 	mux.HandleFunc("/api/refresh", s.handleRefresh)
 	mux.HandleFunc("/api/logs", s.handleLogs)
+	mux.HandleFunc("/api/port", s.handlePort)
+	return mux
+}
 
-	s.log.OKf("Web 界面启动: http://%s", s.Addr)
-	return http.ListenAndServe(s.Addr, mux)
+// Start 阻塞启动 HTTP 服务。
+func (s *Server) Start() error {
+	ln, err := net.Listen("tcp", s.ListenAddr())
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: s.handler}
+	s.httpMu.Lock()
+	s.Addr = ln.Addr().String()
+	s.httpLn = ln
+	s.httpSrv = srv
+	s.httpMu.Unlock()
+
+	s.log.OKf("Web 界面启动: http://%s", s.ListenAddr())
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+// ListenAddr 返回当前管理界面监听地址(并发安全)。
+func (s *Server) ListenAddr() string {
+	s.httpMu.Lock()
+	defer s.httpMu.Unlock()
+	return s.Addr
+}
+
+// Rebind 在运行期切换管理界面监听地址:先成功监听新地址,再关闭旧监听;
+// 监听失败时保持旧地址不变并返回错误。
+func (s *Server) Rebind(addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	newSrv := &http.Server{Handler: s.handler}
+
+	s.httpMu.Lock()
+	oldLn, oldSrv := s.httpLn, s.httpSrv
+	s.Addr = addr
+	s.httpLn = ln
+	s.httpSrv = newSrv
+	s.httpMu.Unlock()
+
+	go func() { _ = newSrv.Serve(ln) }()
+	if oldLn != nil {
+		_ = oldLn.Close() // 立即停止接受旧端口新连接
+	}
+	if oldSrv != nil {
+		// 留出时间把当前修改端口的响应写回浏览器,再回收旧连接
+		go func() {
+			time.Sleep(2 * time.Second)
+			_ = oldSrv.Close()
+		}()
+	}
+	return nil
 }
 
 // handleState 返回全部状态(GET)。
@@ -168,6 +237,7 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		"hosts":    path,
 		"platform": platform(),
 		"admin":    isAdmin(),
+		"addr":     s.ListenAddr(),
 	})
 }
 
@@ -205,6 +275,10 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 
 	if req.Enabled {
 		if err := s.measureSite(req.Site); err != nil {
+			// 开启失败:回滚开关状态,避免界面显示已开启但 hosts 未生效
+			s.mu.Lock()
+			s.enabled[req.Site] = false
+			s.mu.Unlock()
 			s.log.Errf("开启 %s 失败: %v", req.Site, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -212,6 +286,10 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 		s.log.OKf("已开启 %s(hosts 直连)", req.Site)
 	} else {
 		if err := s.rebuildHosts(); err != nil {
+			// 关闭失败:回滚开关状态
+			s.mu.Lock()
+			s.enabled[req.Site] = true
+			s.mu.Unlock()
 			s.log.Errf("关闭 %s 还原 hosts 失败: %v", req.Site, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -244,6 +322,47 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.OKf("已刷新 %s 的加速 IP", req.Site)
 	s.writeState(w)
+}
+
+// handlePort 修改本机管理界面监听端口(POST {port})。
+// 仅影响 127.0.0.1 上的管理界面,与代理无关;成功后旧端口关闭、新端口立即生效。
+func (s *Server) handlePort(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Port int `json:"port"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if req.Port < 1024 || req.Port > 65535 {
+		http.Error(w, "端口必须在 1024–65535 之间", http.StatusBadRequest)
+		return
+	}
+
+	cur := s.ListenAddr()
+	host, _, err := net.SplitHostPort(cur)
+	if err != nil || host == "" {
+		host = "127.0.0.1"
+	}
+	newAddr := net.JoinHostPort(host, strconv.Itoa(req.Port))
+	if newAddr != cur {
+		if err := s.Rebind(newAddr); err != nil {
+			s.log.Warnf("修改管理端口为 %d 失败: %v", req.Port, err)
+			http.Error(w, fmt.Sprintf("无法监听端口 %d(可能已被占用): %v", req.Port, err), http.StatusConflict)
+			return
+		}
+		if s.SettingsFile != "" {
+			if err := config.SaveAddr(s.SettingsFile, newAddr); err != nil {
+				s.log.Warnf("保存端口设置失败: %v", err)
+			}
+		}
+		s.log.OKf("管理界面端口已修改为 %s", newAddr)
+	}
+	writeJSON(w, map[string]any{"addr": newAddr, "port": req.Port})
 }
 
 // handleLogs 返回最近日志。
@@ -285,7 +404,6 @@ func (s *Server) measureSite(siteName string) error {
 		return fmt.Errorf("unknown site %q", siteName)
 	}
 
-	now := time.Now()
 	newEntries := map[string]string{}
 	newResults := map[string]speedtest.Result{}
 
@@ -305,16 +423,32 @@ func (s *Server) measureSite(siteName string) error {
 		s.log.Infof("测速 %s → %s %dms", d.Name, res.BestIP, res.Latency)
 	}
 
-	s.mu.Lock()
-	s.entries = newEntries
-	s.results = newResults
-	s.lastAt = map[string]time.Time{}
-	for d := range newResults {
-		s.lastAt[d] = now
-	}
-	s.mu.Unlock()
-
+	s.applySiteResults(siteName, newEntries, newResults, time.Now())
 	return s.rebuildHosts()
+}
+
+// applySiteResults 把单个站点的最新测速结果合并进全局状态。
+// 只替换该站点自身域名的旧条目,保留其他站点的 entries/results/lastAt,
+// 避免刷新/开启一个站点时把另一个站点已测得的数据清空。
+func (s *Server) applySiteResults(siteName string, entries map[string]string, results map[string]speedtest.Result, at time.Time) {
+	site := s.siteByName(siteName)
+	if site == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range site.Domains {
+		delete(s.entries, d.Name)
+		delete(s.results, d.Name)
+		delete(s.lastAt, d.Name)
+	}
+	for domain, ip := range entries {
+		s.entries[domain] = ip
+	}
+	for domain, res := range results {
+		s.results[domain] = res
+		s.lastAt[domain] = at
+	}
 }
 
 // rebuildHosts 按已开启站点重建 hosts 标记块。

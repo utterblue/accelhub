@@ -52,6 +52,19 @@ func main() {
 	flag.StringVar(&logFile, "logfile", "", "日志文件路径(可选)")
 	flag.Parse()
 
+	// 未显式传 -addr 时,优先使用界面中保存过的管理端口
+	addrExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "addr" {
+			addrExplicit = true
+		}
+	})
+	if !addrExplicit && (action == "" || action == "web" || action == "service") {
+		if saved := config.LoadSavedAddr(config.DefaultSettingsPath()); saved != "" {
+			addr = saved
+		}
+	}
+
 	if hostsPath == "" {
 		hostsPath = hosts.DefaultPath()
 	}
@@ -63,6 +76,11 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// GUI 子系统构建下,CLI/服务安装等非桌面模式接回父终端以保留输出
+	if action != "" && action != "web" {
+		attachParentConsole()
 	}
 
 	if err := run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile); err != nil {
@@ -85,10 +103,16 @@ func run(configPath, siteSel, action, serviceOp, hostsPath, addr, logFile string
 // ---- Web / 桌面窗口模式 ----
 
 func runWeb(configPath, hostsPath, addr, logFile string) error {
+	// Windows 桌面模式:启动时一次性整体提权,运行期间不再反复弹 UAC
+	if runtime.GOOS == "windows" && relaunchIfNotElevated() {
+		return nil
+	}
+
 	srv, err := api.New(addr, configPath, hostsPath, logFile)
 	if err != nil {
 		return err
 	}
+	srv.SettingsFile = config.DefaultSettingsPath()
 
 	// Windows:原生窗口内嵌 UI(WebView2);服务/无头环境回退为浏览器
 	if runtime.GOOS == "windows" {
@@ -239,6 +263,7 @@ func (p *serviceProgram) Start(_ service.Service) error {
 	if err != nil {
 		return err
 	}
+	srv.SettingsFile = config.DefaultSettingsPath()
 	go func() {
 		_ = srv.Start() // 服务模式下 Web 界面绑定回环,供本机浏览器访问
 	}()
