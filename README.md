@@ -1,4 +1,4 @@
-﻿# AccelHub
+# AccelHub
 
 GitHub 与 Docker Hub 访问加速工具(Windows / 飞牛 OS 双平台)。
 
@@ -61,7 +61,7 @@ accelhub/
 
 ```bash
 docker run -d --name accelhub --restart unless-stopped \
-  -p 127.0.0.1:8787:8787 \
+  -p 8787:8787 \
   -v /etc/hosts:/etc/hosts \
   ghcr.io/utterblue/accelhub:latest
 ```
