@@ -72,7 +72,9 @@ jobs:
           if [[ -n "${DOCKERHUB_TOKEN}" ]]; then
             TAGS="${TAGS},utterblueme/accelhub:latest"
             if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-              TAGS="${TAGS},utterblueme/accelhub:${GITHUB_REF_NAME}"
+              # Docker Hub 版本 tag 去掉 v 前缀(v1.2.0 → 1.2.0)
+              VERSION="${GITHUB_REF_NAME#v}"
+              TAGS="${TAGS},utterblueme/accelhub:${VERSION}"
             fi
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
