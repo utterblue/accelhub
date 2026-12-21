@@ -149,7 +149,7 @@
     </div>
   </section>
 </main>
-<div class="footer"><span>AccelHub v1.2.0 · MIT 协议开源 · 作者 utterblue</span><span id="foot-info"></span></div>
+<div class="footer"><span>AccelHub v<span id="ver">?</span> · MIT 协议开源 · 作者 utterblue</span><span id="foot-info"></span></div>
 <div class="toast" id="toast"></div>
 <script>
 let STATE = null;
@@ -262,6 +262,7 @@ function renderDomains(sites){
 }
 
 function renderAbout(state){
+  $('#ver').textContent = state.version || '?';
   $('#about-info').innerHTML = `
     <div class="stat"><div class="k">平台</div><div class="v" style="font-size:14px">${state.platform}</div></div>
     <div class="stat"><div class="k">hosts 路径</div><div class="v" style="font-size:13px;font-family:Consolas,monospace">${state.hosts}</div></div>
