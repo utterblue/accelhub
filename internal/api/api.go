@@ -277,6 +277,8 @@ func (s *Server) siteByName(name string) *config.Site {
 }
 
 // measureSite 对站点全部域名测速并重建 hosts 块。
+// 注意:遍历 site.Domains 而非 EnabledDomains —— 站点开关是运行时状态
+// (s.enabled),配置文件中的 enabled 仅是初始默认值。
 func (s *Server) measureSite(siteName string) error {
 	site := s.siteByName(siteName)
 	if site == nil {
@@ -287,7 +289,7 @@ func (s *Server) measureSite(siteName string) error {
 	newEntries := map[string]string{}
 	newResults := map[string]speedtest.Result{}
 
-	for _, d := range config.EnabledDomains(*site) {
+	for _, d := range site.Domains {
 		cands, err := collector.Collect(d.Name)
 		if err != nil {
 			s.log.Warnf("采集 %s 失败: %v", d.Name, err)
@@ -325,7 +327,7 @@ func (s *Server) rebuildHosts() error {
 	entries := map[string]string{}
 	for _, site := range s.sites {
 		if enabled[site.Name] {
-			for _, d := range config.EnabledDomains(site) {
+			for _, d := range site.Domains {
 				if ip, ok := s.entries[d.Name]; ok {
 					entries[d.Name] = ip
 				}
