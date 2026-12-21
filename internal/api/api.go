@@ -284,16 +284,19 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	if req.Enabled {
-		if err := s.measureSite(req.Site); err != nil {
-			// 开启失败:回滚开关状态,避免界面显示已开启但 hosts 未生效
-			s.mu.Lock()
-			s.enabled[req.Site] = false
-			s.mu.Unlock()
-			s.log.Errf("开启 %s 失败: %v", req.Site, err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		s.log.OKf("已开启 %s(hosts 直连)", req.Site)
+		// 异步测速:立即返回"测速中"状态,后台完成测速与 hosts 写入,
+		// 界面轮询可看到"测速中 → 生效中"的完整过渡(同步等待会让界面
+		// 长时间无响应,测速期间也无法取消)。
+		s.mu.Lock()
+		s.testing[req.Site] = true
+		s.mu.Unlock()
+		go func() {
+			if err := s.measureSite(req.Site); err != nil {
+				s.log.Warnf("开启 %s 测速部分失败: %v", req.Site, err)
+			}
+			// measureSite 内部 defer 已清除 testing 标记
+		}()
+		s.log.OKf("已开启 %s(hosts 直连,正在后台测速)", req.Site)
 	} else {
 		if err := s.rebuildHosts(); err != nil {
 			// 关闭失败:回滚开关状态
@@ -325,12 +328,22 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown site", http.StatusBadRequest)
 		return
 	}
-	if err := s.measureSite(req.Site); err != nil {
-		s.log.Warnf("刷新 %s: %v", req.Site, err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.log.OKf("已刷新 %s 的加速 IP", req.Site)
+	// 异步测速:立即返回,界面轮询显示"测速中 → 完成"
+	s.mu.Lock()
+	s.testing[req.Site] = true
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.testing[req.Site] = false
+			s.mu.Unlock()
+		}()
+		if err := s.measureSite(req.Site); err != nil {
+			s.log.Warnf("刷新 %s: %v", req.Site, err)
+			return
+		}
+		s.log.OKf("已刷新 %s 的加速 IP", req.Site)
+	}()
 	s.writeState(w)
 }
 
