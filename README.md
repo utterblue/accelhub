@@ -63,10 +63,12 @@ accelhub/
 docker run -d --name accelhub --restart unless-stopped \
   -p 127.0.0.1:8787:8787 \
   -v /etc/hosts:/etc/hosts \
-  utterblueme/accelhub:latest
+  ghcr.io/utterblue/accelhub:latest
 ```
 
-或 `docker compose up -d`(见 `docker-compose.yml`)。详见 [docs/docker-deploy.md](docs/docker-deploy.md)。
+或 `docker compose up -d`(见 `docker-compose.yml`)。镜像为多架构(amd64/arm64),备用地址 `utterblueme/accelhub:latest`。详见 [docs/docker-deploy.md](docs/docker-deploy.md)。
+
+推送 `v*` 标签后由 GitHub Actions 自动构建 Windows 程序并发布 Release(附 `accelhub.exe`),同时推送多架构 Docker 镜像到 GHCR;在仓库 Secrets 配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 后会同步推送 Docker Hub。
 
 ## Windows 安装
 

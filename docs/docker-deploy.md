@@ -17,17 +17,16 @@ fnOS 宿主机 /etc/hosts  ←── 绑定挂载 ──→  容器 /etc/hosts
 ## 一键部署(fnOS Docker 管理界面或 SSH)
 
 ```bash
-# 1. 拉取镜像
-# x86_64 服务器(大多数 fnOS NAS):
-docker pull utterblueme/accelhub:latest
-# ARM64 NAS(树莓派/ARM 主机等):
-docker pull utterblueme/accelhub:arm64
+# 1. 拉取镜像(多架构,amd64 / arm64 通用)
+docker pull ghcr.io/utterblue/accelhub:latest
+# 备用地址(旧 Docker Hub 仓库,若未同步可能不是最新版):
+# docker pull utterblueme/accelhub:latest
 
 # 2. 运行(宿主机 hosts 直通容器)
 docker run -d --name accelhub --restart unless-stopped \
   -p 127.0.0.1:8787:8787 \
   -v /etc/hosts:/etc/hosts \
-  utterblueme/accelhub:latest   # ARM 请改为 :arm64
+  ghcr.io/utterblue/accelhub:latest
 ```
 
 或用 compose(见仓库根 `docker-compose.yml`):
@@ -58,15 +57,18 @@ docker compose up -d
 docker compose pull && docker compose up -d
 ```
 
-> **架构说明**:`latest` 为 amd64 镜像;x86_64 服务器直接使用,
-> ARM64 NAS 请在 compose 中将镜像改为 `utterblueme/accelhub:arm64`。
+> **架构说明**:`latest` 现为多架构镜像(OCI Image Index,同时包含 linux/amd64
+> 与 linux/arm64),x86_64 与 ARM64 服务器均直接拉取 `:latest` 即可。
 
 ## 镜像来源
 
-- Docker Hub:`utterblueme/accelhub:latest`(多架构,amd64/arm64 均可直接使用)
-- GitHub Container Registry:`ghcr.io/utterblue/accelhub:latest`(多架构镜像,作为备用/同步源)
+- GitHub Container Registry(当前默认):`ghcr.io/utterblue/accelhub:latest`,公开可匿名拉取,多架构
+- Docker Hub(备用):`utterblueme/accelhub:latest`
 
-推送 `v*` 标签后由 GitHub Actions 自动构建并同步推送以上镜像;本地推送脚本仍可使用。
+推送 `v*` 标签后由 GitHub Actions 自动构建并推送。若需同步 Docker Hub,
+在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加
+`DOCKERHUB_USERNAME`(utterblueme)与 `DOCKERHUB_TOKEN`(Docker Hub Access Token),
+再重新运行 Release & Docker 工作流即可。
 
 ## 自建于 Docker Hub
 

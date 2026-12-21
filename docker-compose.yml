@@ -4,7 +4,7 @@
 # 因此容器对 hosts 的修改直接作用于 fnOS 宿主机,实现宿主机访问加速。
 services:
   accelhub:
-    image: utterblueme/accelhub:latest
+    image: ghcr.io/utterblue/accelhub:latest
     container_name: accelhub
     restart: unless-stopped
     ports:
