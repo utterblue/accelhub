@@ -125,25 +125,26 @@ func Test(domain string, cands []string) (Result, error) {
 	}
 	sort.Slice(ok, func(a, b int) bool { return ok[a].lat < ok[b].lat })
 
-	// Top5 做 TLS 验证
+	// 逐候选验证(按延迟序,前 5 个):第一个通过 TLS+HTTP 校验的入选。
+	// 不用"纯 TCP 排序回退"——测速时通、使用时不达的 IP(如部分网络对
+	// Fastly/GitHub IP 的不稳定路由)会被写入导致站点打不开;全部验证
+	// 失败则保守放弃该域名。
 	top := ok
 	if len(top) > 5 {
 		top = top[:5]
 	}
-	verified := make([]scored, 0, len(top))
 	for _, s := range top {
 		if tlsOK(domain, s.ip) {
-			verified = append(verified, s)
+			r := Result{Domain: domain, BestIP: s.ip, Latency: s.lat}
+			// 备用:下一位通过验证的候选
+			for _, s2 := range top {
+				if s2.ip != s.ip && tlsOK(domain, s2.ip) {
+					r.BackupIP = s2.ip
+					break
+				}
+			}
+			return r, nil
 		}
 	}
-	if len(verified) == 0 {
-		// TLS 全部失败:退化为 TCP 排序结果(保守告警,不覆盖式冒险)
-		verified = top
-	}
-
-	r := Result{Domain: domain, BestIP: verified[0].ip, Latency: verified[0].lat}
-	if len(verified) > 1 {
-		r.BackupIP = verified[1].ip
-	}
-	return r, nil
+	return Result{}, fmt.Errorf("speedtest %s: no candidate passed TLS/HTTP verification", domain)
 }
