@@ -60,39 +60,12 @@ if ($LASTEXITCODE -ne 0) { Write-Error "arm64 load 失败"; exit 1 }
 if (-not (Push-WithRetry $arm)) { Write-Error "arm64 推送失败"; exit 1 }
 Write-Host "arm64 已推送"
 
-# 3. 手工构造 manifest list 并推送 latest
-Write-Host "构造多架构清单 latest …"
-$dir = Join-Path $env:TEMP "accelhub-manifestlist"
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-
-$amdDigest = (docker image inspect $amd --format '{{index .RepoDigests 0}}').Trim()
-$armDigest = (docker image inspect $arm --format '{{index .RepoDigests 0}}').Trim()
-$manifestList = [ordered]@{
-    schemaVersion = 2
-    mediaType     = "application/vnd.docker.distribution.manifest.list.v2+json"
-    manifests = @(
-        [ordered]@{ mediaType = "application/vnd.docker.distribution.manifest.v2+json"; size = 735; digest = $amdDigest; platform = [ordered]@{ architecture = "amd64"; os = "linux" } }
-        [ordered]@{ mediaType = "application/vnd.docker.distribution.manifest.v2+json"; size = 735; digest = $armDigest; platform = [ordered]@{ architecture = "arm64"; os = "linux" } }
-    )
-}
-[IO.File]::WriteAllText("$dir\manifest-list.json", ($manifestList | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
-$cfg = [ordered]@{
-    architecture = ""
-    config       = [ordered]@{}
-    container_config = [ordered]@{}
-    created      = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss.000000000Z")
-    docker_version = "28.4.0"
-    history      = @()
-    os           = "linux"
-    rootfs       = [ordered]@{ type = "layers"; diff_ids = @() }
-}
-[IO.File]::WriteAllText("$dir\manifest.json",
-    ('[{"Config":"manifest-list.json","RepoTags":["' + "$User/$Repo`:$Tag" + '"],"Layers":[]}]'),
-    [Text.UTF8Encoding]::new($false))
-tar -cf latest.tar -C $dir manifest.json manifest-list.json
-docker load -i latest.tar *> $null
-if ($LASTEXITCODE -ne 0) { Write-Error "manifest list load 失败"; exit 1 }
-if (-not (Push-WithRetry "$User/$Repo`:$Tag")) { Write-Error "latest 推送失败"; exit 1 }
+# 3. latest 指向 amd64(最常见架构)。
+#    说明:多架构 manifest list 在部分网络下经客户端创建会失败,
+#    且手工 tar 清单曾产出无层坏镜像(Hub 显示 size 0),故 latest
+#    直接使用真实 amd64 镜像;arm64 用户请显式拉取 :arm64。
+docker tag $amd "$User/$Repo`:latest"
+if (-not (Push-WithRetry "$User/$Repo`:latest")) { Write-Error "latest 推送失败"; exit 1 }
 
 Write-Host "`n推送完成: https://hub.docker.com/r/$User/$Repo"
-Write-Host "验证: docker pull $User/$Repo`:$Tag"
+Write-Host "amd64/latest 已推送;x86 服务器用 :latest,ARM 服务器请用 :arm64"
