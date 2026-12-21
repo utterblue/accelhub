@@ -1,17 +1,18 @@
 # AccelHub — 飞牛 OS(fnOS)Docker 部署
 # 用法: docker compose up -d
-# 原理:容器内测速选优后写入 /etc/hosts —— 该文件绑定挂载自宿主机,
-# 因此容器对 hosts 的修改直接作用于 fnOS 宿主机,实现宿主机访问加速。
+# 镜像源:GHCR(主,多架构,随版本自动更新);Docker Hub 为同步镜像(备用)。
 services:
   accelhub:
     image: ghcr.io/utterblue/accelhub:latest
     container_name: accelhub
     restart: unless-stopped
     ports:
-      # 仅映射到宿主机回环;远程访问请经 fnOS 自带安全入口/反代转发
-      - "127.0.0.1:8787:8787"
+      # 直接绑定所有网卡,便于局域网/直接访问;注意管理界面暂无鉴权,
+      # 暴露范围请自行把握(建议仅在可信网络使用,或经反代加鉴权)
+      - "8787:8787"
     volumes:
       # 宿主机 hosts 直通容器(单文件绑定挂载,需 root 写权限,故容器以 root 运行)
       - /etc/hosts:/etc/hosts
-    # 覆盖镜像默认 CMD 的示例:
-    # command: ["-addr", "0.0.0.0:8787", "-logfile", "/var/log/accelhub.log"]
+    # GHCR 为真多架构清单,amd64/arm64 NAS 均直接可用,无需改镜像。
+    # 备用(如需 Docker Hub):将 image 改为 docker.io/utterblueme/accelhub:latest
+    # 环境变量 ACCELHUB_DOCKER=1 由镜像内置;容器内管理端口自动锁定为仅回环。
