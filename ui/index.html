@@ -189,7 +189,7 @@ function renderOverview(sites){
       <div class="card-head">
         <div class="card-title">${meta.icon} ${meta.label}</div>
         <div style="display:flex;align-items:center;gap:10px">
-          <span class="pill ${st.enabled?'on':'off'}">${st.enabled?'已开启 · 测速中/已生效':'未开启'}</span>
+          <span class="pill ${st.enabled?'on':'off'}">${!st.enabled?'未开启':(st.testing?'已开启 · 测速中':'已开启 · 生效中')}</span>
           <label class="switch"><input type="checkbox" ${st.enabled?'checked':''} data-master="${st.name}"><span class="slider"></span></label>
         </div>
       </div>
