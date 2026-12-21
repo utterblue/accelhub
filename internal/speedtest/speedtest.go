@@ -44,7 +44,9 @@ func tcpLatency(ip, port string, timeout time.Duration, attempts int) (int, erro
 }
 
 // tlsOK 验证 IP 确实承载该域名的 TLS 服务:
-// 强制拨号到 ip,但以 domain 作为 SNI/证书校验名,HEAD 请求成功即通过。
+// 强制拨号到 ip,但以 domain 作为 SNI;要求 HTTP 状态非 5xx 且
+// 证书 SAN 覆盖目标域名 —— 排除"CDN 边缘 IP 恰好回 200/404 但证书
+// 不含目标域名"的错配(该错配会导致浏览器证书错误或打不开页面)。
 func tlsOK(domain, ip string) bool {
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	transport := &http.Transport{
@@ -62,8 +64,21 @@ func tlsOK(domain, ip string) bool {
 	if err != nil {
 		return false
 	}
-	res.Body.Close()
-	return true // 能收到任何 HTTP 响应即说明 TLS 与服务均正常
+	defer res.Body.Close()
+	if res.StatusCode >= 500 {
+		return false // 5xx:服务异常
+	}
+	// 证书必须覆盖目标域名,否则是 CDN 边缘错配
+	if res.TLS == nil || len(res.TLS.PeerCertificates) == 0 {
+		return false
+	}
+	cert := res.TLS.PeerCertificates[0]
+	for _, name := range cert.DNSNames {
+		if name == domain {
+			return true
+		}
+	}
+	return cert.Subject.CommonName == domain
 }
 
 // Test 对一个域名测速并返回结果。cands 为候选 IP 列表。
