@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -76,6 +77,13 @@ func tlsOK(domain, ip string) bool {
 	for _, name := range cert.DNSNames {
 		if name == domain {
 			return true
+		}
+		// 通配符证书:*.docker.io 覆盖 auth.docker.io
+		if strings.HasPrefix(name, "*.") {
+			suffix := name[1:] // .docker.io
+			if strings.HasSuffix(domain, suffix) && strings.Count(domain, ".") >= strings.Count(suffix, ".") {
+				return true
+			}
 		}
 	}
 	return cert.Subject.CommonName == domain
