@@ -203,6 +203,12 @@ func actionEnable(hostsPath string, sites []config.Site) error {
 			}
 			res, err := speedtest.Test(d.Name, candidateIPs(cands))
 			if err != nil {
+				// 网络抖动导致的偶发失败:重试一次
+				fmt.Printf("✗ %-38s 测速失败: %v(重试)\n", d.Name, err)
+				time.Sleep(500 * time.Millisecond)
+				res, err = speedtest.Test(d.Name, candidateIPs(cands))
+			}
+			if err != nil {
 				fmt.Printf("✗ %-38s 测速失败: %v\n", d.Name, err)
 				continue
 			}
