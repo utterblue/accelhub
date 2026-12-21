@@ -422,6 +422,12 @@ func (s *Server) measureSite(siteName string) error {
 		}
 		res, err := speedtest.Test(d.Name, candidateIPs(cands))
 		if err != nil {
+			// 网络抖动导致的偶发失败:重试一次
+			s.log.Warnf("测速 %s 失败: %v(重试)", d.Name, err)
+			time.Sleep(500 * time.Millisecond)
+			res, err = speedtest.Test(d.Name, candidateIPs(cands))
+		}
+		if err != nil {
 			s.log.Warnf("测速 %s 失败: %v", d.Name, err)
 			continue
 		}
