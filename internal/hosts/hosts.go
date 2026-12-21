@@ -102,14 +102,30 @@ func Write(path string, entries map[string]string) error {
 	}
 	newContent := renderWithBlock(content, entries)
 
-	tmp := path + ".accelhub.tmp"
-	if err := os.WriteFile(tmp, []byte(newContent), 0o644); err != nil {
-		return fmt.Errorf("write tmp: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("rename: %w", err)
+	if err := writeFileAtomic(path, []byte(newContent)); err != nil {
+		return err
 	}
 	_ = backupMade
+	return nil
+}
+
+// writeFileAtomic 写入文件:优先"临时文件 + rename"原子写;
+// rename 失败(如 Docker 单文件绑定挂载的 /etc/hosts —— 内核 EBUSY
+// 不允许 rename 覆盖挂载点)时回退为原地写入。绑定挂载的文件直接写
+// 即可同步到宿主机,功能等价。
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".accelhub.tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("write tmp: %w", err)
+	}
+	if err := os.Rename(tmp, path); err == nil {
+		return nil
+	}
+	// rename 被拒:可能是绑定挂载(EBUSY),回退原地写入
+	os.Remove(tmp) //nolint:errcheck
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("in-place write: %w", err)
+	}
 	return nil
 }
 
@@ -148,12 +164,8 @@ func Remove(path string) error {
 		}
 	}
 
-	tmp := path + ".accelhub.tmp"
-	if err := os.WriteFile(tmp, []byte(newContent), 0o644); err != nil {
-		return fmt.Errorf("write tmp: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("rename: %w", err)
+	if err := writeFileAtomic(path, []byte(newContent)); err != nil {
+		return err
 	}
 	if !removed {
 		return nil // 没有块,无需改动
