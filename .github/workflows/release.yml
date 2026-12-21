@@ -25,7 +25,11 @@ jobs:
       - name: Build accelhub.exe (Windows GUI)
         run: |
           mkdir -p dist
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/accelhub.exe ./cmd/accelhub
+          # 版本号注入(GITHUB_REF_NAME 形如 v1.2.3,去 v 前缀)
+          VERSION="${GITHUB_REF_NAME#v}"
+          GOOS=windows GOARCH=amd64 go build -trimpath \
+            -ldflags="-H=windowsgui -s -w -X accelhub/internal/api.Version=${VERSION}" \
+            -o dist/accelhub.exe ./cmd/accelhub
           ls -lh dist/accelhub.exe
 
       - name: Create GitHub Release
