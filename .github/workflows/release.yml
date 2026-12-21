@@ -1,0 +1,97 @@
+name: Release & Docker
+
+# 推送 v* 标签时:构建 Windows 程序并创建 GitHub Release(附 accelhub.exe),
+# 同时构建多架构 Docker 镜像推送到 GHCR;若配置了 Docker Hub 密钥则一并推送 Docker Hub。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  windows-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+
+      - name: Build accelhub.exe (Windows GUI)
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H=windowsgui -s -w" -o dist/accelhub.exe ./cmd/accelhub
+          ls -lh dist/accelhub.exe
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AccelHub ${{ github.ref_name }}
+          files: dist/accelhub.exe
+          generate_release_notes: true
+
+  docker-image:
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Docker Hub (optional)
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          TAGS="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:latest"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAGS="${TAGS},ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/accelhub:${GITHUB_REF_NAME}"
+          fi
+          if [[ -n "${DOCKERHUB_TOKEN}" ]]; then
+            TAGS="${TAGS},utterblueme/accelhub:latest"
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              TAGS="${TAGS},utterblueme/accelhub:${GITHUB_REF_NAME}"
+            fi
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "Image tags: ${TAGS}"
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Make GHCR package public
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH "/user/packages/container/accelhub" -f visibility=public >/dev/null 2>&1 || \
+          gh api --method PATCH "/users/${GITHUB_REPOSITORY_OWNER}/packages/container/accelhub" -f visibility=public >/dev/null 2>&1 || true

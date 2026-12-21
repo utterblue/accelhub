@@ -136,9 +136,9 @@
         <b style="color:var(--muted)">开源协议</b>:MIT · 欢迎 fork 与 PR
       </div>
     </div>
-    <div class="card" style="margin-top:16px">
+    <div class="card" style="margin-top:16px" id="port-card">
       <div class="card-title" style="margin-bottom:10px">⚙️ 管理界面端口</div>
-      <p class="hint">
+      <p class="hint" id="port-hint">
         这里修改的是<b style="color:var(--text)">本机管理界面的访问端口</b>(仅监听 127.0.0.1),<b style="color:var(--text)">不是代理端口</b>;
         hosts 直连加速不设置、也不需要任何系统代理。保存后界面会自动跳转到新端口,并在下次启动时沿用。
       </p>
@@ -149,7 +149,7 @@
     </div>
   </section>
 </main>
-<div class="footer"><span>AccelHub v1.1.0 · MIT 协议开源 · 作者 utterblue</span><span id="foot-info"></span></div>
+<div class="footer"><span>AccelHub v1.2.0 · MIT 协议开源 · 作者 utterblue</span><span id="foot-info"></span></div>
 <div class="toast" id="toast"></div>
 <script>
 let STATE = null;
@@ -270,13 +270,23 @@ function renderAbout(state){
   const addr = state.addr || '127.0.0.1:8787';
   $('#host-addr').textContent = addr;
   const portInput = $('#port-input');
-  if(portInput && document.activeElement !== portInput){
+  const portBtn = $('#port-save');
+  // 容器环境:端口由 docker 端口映射与 -addr 启动参数决定,界面内不允许热改
+  if(state.docker){
+    portInput.disabled = true;
+    portBtn.disabled = true;
+    portBtn.textContent = '容器内由端口映射控制';
+    $('#port-hint').innerHTML = '当前为 <b style="color:var(--text)">Docker 容器环境</b>:管理端口由容器端口映射(<b style="color:var(--text)">-p</b>)与启动参数 <b style="color:var(--text)">-addr</b> 决定,不能在界面内修改。需要换端口请调整 <b style="color:var(--text)">docker run / docker-compose.yml</b> 中的端口映射后重启容器。';
+  }else{
+    portInput.disabled = false;
+    portBtn.disabled = false;
     const p = addr.split(':').pop();
-    if(/^\d+$/.test(p)) portInput.value = p;
+    if(portInput && document.activeElement !== portInput && /^\d+$/.test(p)) portInput.value = p;
   }
 }
 
 async function savePort(){
+  if(STATE && STATE.docker){ toast('容器环境中请通过 docker 端口映射调整端口'); return; }
   const input = $('#port-input'), btn = $('#port-save');
   const port = parseInt(input.value, 10);
   if(!Number.isInteger(port) || port < 1024 || port > 65535){

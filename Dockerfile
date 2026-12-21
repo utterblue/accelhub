@@ -16,6 +16,9 @@ FROM scratch
 COPY --from=build /out/accelhub /accelhub
 COPY assets/domains.yaml /config/domains.yaml
 
+# 标记容器环境:界面据此禁用"热改管理端口"(端口由 -p 映射与 -addr 决定)
+ENV ACCELHUB_DOCKER=1
+
 # 注意:容器需 root 写权限 —— fnOS 部署时宿主机 /etc/hosts(root 属主)
 # 绑定挂载进容器,由容器写入加速条目。管理界面仍只绑定回环端口。
 EXPOSE 8787

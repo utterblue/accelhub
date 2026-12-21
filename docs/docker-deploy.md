@@ -42,6 +42,10 @@ docker compose up -d
 - 远程:经 fnOS 自带的安全入口/反向代理转发到 8787(**不要把 8787
   直接暴露公网**;Token 鉴权在后续版本提供)
 
+> **端口修改**:容器内的管理端口由端口映射与启动参数决定,网页"关于"页里的
+> 端口修改卡片在容器环境中会被锁定。需要换端口时,同时修改 `-p 127.0.0.1:8787:8787`
+> (或 compose 的 `ports`)与启动参数 `-addr 0.0.0.0:8787` 为同一端口后重启容器。
+
 ## 权限说明
 
 绑定挂载的宿主机 `/etc/hosts` 属主为 root,容器需 root 写权限;
@@ -56,6 +60,13 @@ docker compose pull && docker compose up -d
 
 > **架构说明**:`latest` 为 amd64 镜像;x86_64 服务器直接使用,
 > ARM64 NAS 请在 compose 中将镜像改为 `utterblueme/accelhub:arm64`。
+
+## 镜像来源
+
+- Docker Hub:`utterblueme/accelhub:latest`(多架构,amd64/arm64 均可直接使用)
+- GitHub Container Registry:`ghcr.io/utterblue/accelhub:latest`(多架构镜像,作为备用/同步源)
+
+推送 `v*` 标签后由 GitHub Actions 自动构建并同步推送以上镜像;本地推送脚本仍可使用。
 
 ## 自建于 Docker Hub
 

@@ -166,6 +166,32 @@ func TestChangePort(t *testing.T) {
 	}
 }
 
+// TestContainerPortLocked 验证容器环境下状态标记 docker=true 且禁止界面热改端口。
+func TestContainerPortLocked(t *testing.T) {
+	t.Setenv("ACCELHUB_DOCKER", "1")
+	srv := newTestServer(t)
+
+	rec := httptest.NewRecorder()
+	srv.handleState(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("state status = %d", rec.Code)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st["docker"] != true {
+		t.Errorf("state.docker = %v, want true", st["docker"])
+	}
+
+	rec = httptest.NewRecorder()
+	body := bytes.NewReader([]byte(`{"port":18080}`))
+	srv.handlePort(rec, httptest.NewRequest(http.MethodPost, "/api/port", body))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("容器内修改端口状态码 = %d, want 400", rec.Code)
+	}
+}
+
 // TestApplySiteResultsKeepsOtherSites 验证刷新一个站点不会清空另一个站点的数据。
 func TestApplySiteResultsKeepsOtherSites(t *testing.T) {
 	dir := t.TempDir()

@@ -238,6 +238,7 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		"platform": platform(),
 		"admin":    isAdmin(),
 		"addr":     s.ListenAddr(),
+		"docker":   inContainer(),
 	})
 }
 
@@ -329,6 +330,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePort(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// 容器内端口由 Docker 端口映射(-p)与启动参数 -addr 决定,界面内热改端口
+	// 会导致宿主机映射失效、管理页失联,因此直接拒绝。
+	if inContainer() {
+		http.Error(w, "容器环境中请在 docker run/compose 中调整端口映射,并通过启动参数 -addr 指定容器内监听端口", http.StatusBadRequest)
 		return
 	}
 	var req struct {
