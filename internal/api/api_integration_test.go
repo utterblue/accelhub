@@ -82,22 +82,34 @@ func TestWebEndpoints(t *testing.T) {
 		t.Error("关闭 github 失败")
 	}
 
-	// 4. 重新开启 github(真实测速,可能较慢)
+	// 4. 重新开启 github(异步测速:轮询等待测速完成)
 	if out := toggle("github", true); out == nil {
 		t.Error("开启 github 失败")
 	}
-
-	// 5. 最终 state 与 logs
-	resp, err = client.Get(base + "/api/state")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 轮询直到测速完成(testing=false),最长 120s
 	var finalState struct {
 		Sites []siteStatus `json:"sites"`
 	}
-	json.NewDecoder(resp.Body).Decode(&finalState)
-	resp.Body.Close()
+	deadline := time.Now().Add(120 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(2 * time.Second)
+		resp, err = client.Get(base + "/api/state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var probe struct {
+			Sites []siteStatus `json:"sites"`
+		}
+		json.NewDecoder(resp.Body).Decode(&probe)
+		resp.Body.Close()
+		if probe.Sites[0].Testing {
+			continue // 仍在测速
+		}
+		finalState = probe
+		break
+	}
 
+	// 5. logs(测速已完成,直接使用轮询得到的 finalState)
 	gh := finalState.Sites[0]
 	if !gh.Enabled || gh.Mode != "hosts" {
 		t.Errorf("github 状态异常: %+v", gh)
