@@ -195,15 +195,16 @@ function renderOverview(sites){
     const accelerated = st.domains.filter(d=>d.inHosts).length;
     const measured = st.domains.filter(d=>d.latency>0);
     const avg = measured.length ? Math.round(measured.reduce((s,d)=>s+d.latency,0)/measured.length) : 0;
-    // 状态徽标以真实生效情况为准:开启但 hosts 里一条都没写入时明确提示"未生效",
-    // 部分域名失败或最近一次测速异常时提示"部分生效 / 测速异常",绝不虚报"生效中"。
+    // 状态徽标以真实生效情况为准:全部域名写入 hosts 才是"已生效",部分生效为
+    // "部分生效",一条都没写入才是"未生效";测速/刷新失败的错误摘要单独展示在卡片下方,
+    // 不影响徽标按真实生效数判断,绝不虚报。
     const total = st.domains.length;
-    let pillCls='on', pillTxt='已开启 · 生效中';
+    let pillCls='on', pillTxt='已开启 · 已生效';
     if(!st.enabled){ pillCls='off'; pillTxt='未开启'; }
     else if(st.testing){ pillCls='on'; pillTxt='测速中 · 请稍候'; }
     else if(accelerated===0){ pillCls='warn'; pillTxt='已开启 · 未生效'; }
-    else if(st.error){ pillCls='warn'; pillTxt='已开启 · 测速异常'; }
-    else if(accelerated<total){ pillCls='warn'; pillTxt='已开启 · 部分生效'; }
+    else if(total>0 && accelerated===total){ pillCls='on'; pillTxt='已开启 · 已生效'; }
+    else { pillCls='warn'; pillTxt='已开启 · 部分生效'; }
     const errLine = st.error ? `<div class="err-line ${accelerated===0&&!st.testing?'bad':''}" title="${esc(st.error)}">⚠ ${esc(st.error)}</div>` : '';
     const card = document.createElement('div'); card.className='card';
     card.innerHTML = `
@@ -254,15 +255,19 @@ function renderOverview(sites){
 
 // 域名测速清单:按 GitHub / Docker Hub 分栏,每栏独立表格。
 // 测速期间逐域名实时刷新:测速中 → 真实 IP / 备用 IP / 延迟 / 生效或失败原因。
-function renderDomains(sites){
-  const wrap=$('#domain-columns'); wrap.innerHTML='';
-  for(const st of sites){
-    const meta = siteMeta(st.name);
-    const panel=document.createElement('div'); panel.className='domain-panel';
-    panel.innerHTML=`
+//
+// 关键:轮询刷新时复用已有面板/表格/行 DOM,只对内容发生变化的行更新 innerHTML,
+// 不重建滚动容器,否则每次轮询都会把 .table-scroll 的滚动位置重置到顶部,
+// 用户无法滚动查看后续域名(拖动滚动条也会被立刻弹回)。
+const domainView = new Map(); // siteName -> {panel, count, scroll, tbody, namesKey, rows: Map<domain,{tr,html}>}
+
+function buildDomainPanel(st){
+  const meta = siteMeta(st.name);
+  const panel=document.createElement('div'); panel.className='domain-panel';
+  panel.innerHTML=`
       <div class="panel-head">
         <div class="panel-title"><span>${meta.icon}</span> ${esc(meta.label)} 域名测速清单</div>
-        <span class="count">${st.domains.length} 个域名${st.testing?' · 测速中':''}</span>
+        <span class="count"></span>
       </div>
       <div class="table-scroll">
         <table>
@@ -271,39 +276,96 @@ function renderDomains(sites){
           <tbody></tbody>
         </table>
       </div>`;
-    const tbody=panel.querySelector('tbody');
-    if(!st.domains.length){
-      tbody.innerHTML='<tr><td colspan="4" class="empty">暂无域名</td></tr>';
-    }
-    for(const d of st.domains){
-      const tr=document.createElement('tr');
-      // inHosts: hosts 文件中真实存在该条目 → 加速真实生效
-      const real = d.inHosts;
-      const backup = d.backup ? `<div class="ip-sub" title="备用 IP">备 ${esc(d.backup)}</div>` : '';
-      // 测速选出的 IP 实时展示(hosts 写入前用 testIp,写入后以 hosts 真实值为准)
-      const shownIP = d.ip || d.testIp;
-      let ipCell;
-      if(shownIP) ipCell = `<div class="ip-main">${esc(shownIP)}</div>${backup}`;
-      else if(d.testing) ipCell = `<div class="ip-main"><span class="spin sm"></span> 测速中…</div>`;
-      else if(d.error) ipCell = `<div class="ip-sub err" title="${esc(d.error)}">${esc(d.error)}</div>`;
-      else ipCell = `<div class="ip-main muted">未加速</div>`;
-      let latCell;
-      if(d.latency>0) latCell = `${d.latency} ms`;
-      else if(d.testing) latCell = `<span class="spin sm"></span>`;
-      else latCell = '-';
-      let stateTag;
-      if(real) stateTag = `<span class="tag ok">已生效</span>${d.testing?' <span class="spin sm" title="刷新测速中"></span>':''}${d.error?`<div class="ip-sub" title="${esc(d.error)}">刷新失败,沿用上次</div>`:''}`;
-      else if(d.testing) stateTag = `<span class="tag testing">测速中</span>`;
-      else if(d.error) stateTag = `<span class="tag bad" title="${esc(d.error)}">失败</span>`;
-      else stateTag = `<span class="tag bad">未生效</span>`;
-      tr.innerHTML=`<td class="domain" title="${esc(d.purpose||'')}">${esc(d.name)}</td>
+  return {
+    panel,
+    count: panel.querySelector('.count'),
+    scroll: panel.querySelector('.table-scroll'),
+    tbody: panel.querySelector('tbody'),
+    namesKey: '',
+    rows: new Map()
+  };
+}
+
+// domainRowHTML 生成单行域名清单的单元格 HTML。
+function domainRowHTML(d){
+  // inHosts: hosts 文件中真实存在该条目 → 加速真实生效
+  const real = d.inHosts;
+  const backup = d.backup ? `<div class="ip-sub" title="备用 IP">备 ${esc(d.backup)}</div>` : '';
+  // 测速选出的 IP 实时展示(hosts 写入前用 testIp,写入后以 hosts 真实值为准)
+  const shownIP = d.ip || d.testIp;
+  let ipCell;
+  if(shownIP) ipCell = `<div class="ip-main">${esc(shownIP)}</div>${backup}`;
+  else if(d.testing) ipCell = `<div class="ip-main"><span class="spin sm"></span> 测速中…</div>`;
+  else if(d.error) ipCell = `<div class="ip-sub err" title="${esc(d.error)}">${esc(d.error)}</div>`;
+  else ipCell = `<div class="ip-main muted">未加速</div>`;
+  let latCell;
+  if(d.latency>0) latCell = `${d.latency} ms`;
+  else if(d.testing) latCell = `<span class="spin sm"></span>`;
+  else latCell = '-';
+  let stateTag;
+  if(real) stateTag = `<span class="tag ok">已生效</span>${d.testing?' <span class="spin sm" title="刷新测速中"></span>':''}${d.error?`<div class="ip-sub" title="${esc(d.error)}">刷新失败,沿用上次</div>`:''}`;
+  else if(d.testing) stateTag = `<span class="tag testing">测速中</span>`;
+  else if(d.error) stateTag = `<span class="tag bad" title="${esc(d.error)}">失败</span>`;
+  else stateTag = `<span class="tag bad">未生效</span>`;
+  return `<td class="domain" title="${esc(d.purpose||'')}">${esc(d.name)}</td>
           <td class="ip" title="${d.error?esc(d.error):''}">${ipCell}</td>
           <td class="lat ${d.latency>0?latClass(d.latency):''}">${latCell}</td>
           <td>${stateTag}</td>`;
-      tbody.appendChild(tr);
-    }
-    wrap.appendChild(panel);
+}
+
+function renderDomains(sites){
+  const wrap=$('#domain-columns');
+  const alive = new Set(sites.map(s=>s.name));
+  // 站点被移除时同步清理缓存与 DOM
+  for(const [name, slot] of domainView){
+    if(!alive.has(name)){ slot.panel.remove(); domainView.delete(name); }
   }
+  sites.forEach((st, i)=>{
+    let slot = domainView.get(st.name);
+    if(!slot){
+      slot = buildDomainPanel(st);
+      domainView.set(st.name, slot);
+    }
+    // 仅在顺序不对时移动节点;常规轮询不移动,避免打断滚动/拖动
+    if(wrap.children[i] !== slot.panel) wrap.insertBefore(slot.panel, wrap.children[i] || null);
+
+    const countTxt = `${st.domains.length} 个域名${st.testing?' · 测速中':''}`;
+    if(slot.count.textContent !== countTxt) slot.count.textContent = countTxt;
+
+    if(!st.domains.length){
+      if(slot.namesKey !== '' || slot.tbody.children.length === 0){
+        slot.tbody.innerHTML='<tr><td colspan="4" class="empty">暂无域名</td></tr>';
+        slot.rows.clear();
+        slot.namesKey = '';
+      }
+      return;
+    }
+    const namesKey = st.domains.map(d=>d.name).join('\n');
+    if(slot.namesKey !== namesKey){
+      // 域名清单发生变化(配置更新):重建行,并保持当前滚动位置
+      const top = slot.scroll.scrollTop, left = slot.scroll.scrollLeft;
+      slot.tbody.innerHTML='';
+      slot.rows.clear();
+      for(const d of st.domains){
+        const tr=document.createElement('tr');
+        slot.tbody.appendChild(tr);
+        slot.rows.set(d.name, {tr, html:''});
+      }
+      slot.namesKey = namesKey;
+      slot.scroll.scrollTop = top;
+      slot.scroll.scrollLeft = left;
+    }
+    // 逐行对比,只更新内容变化的行;未变化的行保持原 DOM 不动
+    for(const d of st.domains){
+      const row = slot.rows.get(d.name);
+      if(!row) continue;
+      const html = domainRowHTML(d);
+      if(row.html !== html){
+        row.tr.innerHTML = html;
+        row.html = html;
+      }
+    }
+  });
 }
 
 function renderAbout(state){

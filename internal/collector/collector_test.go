@@ -144,11 +144,46 @@ func TestCollectAlwaysIncludesSeeds(t *testing.T) {
 	for _, c := range cands {
 		got[c.IP] = c.Source
 	}
-	if got["34.226.69.105"] != "seed" {
+	if got["104.18.43.178"] != "seed" {
 		t.Errorf("缺少内置种子候选: %v", cands)
+	}
+	if _, ok := got["34.226.69.105"]; ok {
+		t.Errorf("auth.docker.io 不应混入 registry-1 的 AWS 种子: %v", cands)
 	}
 	if _, ok := got["199.96.62.41"]; !ok {
 		t.Errorf("DoH 返回的候选应保留(交由 TLS 校验过滤): %v", cands)
+	}
+}
+
+// TestDockerHubSeedsAreDomainSpecific 校验 Docker Hub 5 个域名的种子
+// 只包含各自真实解析出的地址,不把一个域名的 IP 混入另一个域名。
+func TestDockerHubSeedsAreDomainSpecific(t *testing.T) {
+	cases := map[string]struct {
+		domain string
+		want   []string
+		forbid []string
+	}{
+		"registry": {"registry-1.docker.io", []string{"3.216.164.230", "32.201.170.13"}, []string{"104.18.43.178"}},
+		"auth":     {"auth.docker.io", []string{"104.18.43.178", "172.64.144.78"}, []string{"34.226.69.105", "3.216.164.230"}},
+		"blob-cdn": {"production.cloudflare.docker.com", []string{"104.16.97.215", "104.16.101.215"}, []string{"104.18.43.178"}},
+		"portal":   {"docker.io", []string{"54.146.190.197", "98.80.22.4", "35.170.132.127"}, []string{"104.18.43.178"}},
+		"hub":      {"hub.docker.com", []string{"104.18.43.187", "172.64.144.69"}, []string{"44.219.3.189"}},
+	}
+	for name, tc := range cases {
+		seeds := map[string]bool{}
+		for _, ip := range builtinSeeds[tc.domain] {
+			seeds[ip] = true
+		}
+		for _, ip := range tc.want {
+			if !seeds[ip] {
+				t.Errorf("%s: %s 缺少种子 %s", name, tc.domain, ip)
+			}
+		}
+		for _, ip := range tc.forbid {
+			if seeds[ip] {
+				t.Errorf("%s: %s 不应包含种子 %s", name, tc.domain, ip)
+			}
+		}
 	}
 }
 

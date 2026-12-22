@@ -27,6 +27,8 @@ AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速�
 
 域名清单外置于 [assets/domains.yaml](assets/domains.yaml),可自行增删。
 
+> 说明:hosts 直连只能绕开 DNS 污染,无法绕过 SNI/域名阻断。若所在网络对 Docker Hub 域名做 TLS 握手阻断,任何真实 IP 都会校验失败(清单会显示"TLS 校验全部失败(线路可能被阻断)"),此时需配合代理使用。
+
 ## 构建
 
 ```bash
