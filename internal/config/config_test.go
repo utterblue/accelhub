@@ -17,8 +17,8 @@ func TestLoad(t *testing.T) {
 	if sites[0].Name != "github" || sites[0].Enabled {
 		t.Errorf("site[0] = %+v", sites[0])
 	}
-	if len(sites[0].Domains) != 9 {
-		t.Errorf("github 域名数 = %d, want 9", len(sites[0].Domains))
+	if len(sites[0].Domains) != 14 {
+		t.Errorf("github 域名数 = %d, want 14", len(sites[0].Domains))
 	}
 	if len(sites[1].Domains) != 5 {
 		t.Errorf("dockerhub 域名数 = %d, want 5", len(sites[1].Domains))
@@ -31,7 +31,9 @@ func TestLoad(t *testing.T) {
 		"github.com", "api.github.com", "raw.githubusercontent.com",
 		"objects.githubusercontent.com", "codeload.github.com",
 		"github.githubassets.com", "central.github.com", "gist.github.com",
-		"support-cdn.github.com",
+		"avatars.githubusercontent.com", "camo.githubusercontent.com",
+		"user-images.githubusercontent.com", "private-user-images.githubusercontent.com",
+		"media.githubusercontent.com", "release-assets.githubusercontent.com",
 	} {
 		if !names[want] {
 			t.Errorf("缺少域名 %s", want)

@@ -8,7 +8,8 @@ GitHub 与 Docker Hub 访问加速工具(Windows / 飞牛 OS 双平台)。
 
 AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速度与可用性：
 
-- 从系统 DNS 与多个 DoH 来源(阿里 DNS、腾讯 DNSPod、Cloudflare、Google)并发采集候选 IP,实测 TCP/TLS 延迟后选优写入系统 hosts;
+- 从系统 DNS、多个 DoH 来源(阿里 DNS、腾讯 DNSPod、Cloudflare、Google)并发采集候选 IP,并始终并入内置可信种子 IP(对抗 DNS 污染,尤其 Docker Hub),实测 TCP/TLS 延迟与证书后选优写入系统 hosts;
+- 后台健康巡检:定时校验 hosts 中已生效 IP 的可用性,连续异常自动重新测速并切换 IP,缓解线路变化导致的"时好时坏";
 - 工作在 DNS/IP 层,**不终止、不解密 HTTPS**,TLS 证书校验不受影响,无中间人风险;
 - Windows 与飞牛 OS(fnOS)同一套代码;fnOS 无头模式以 Web 界面管理(仅绑定 127.0.0.1);
 - 管理界面端口 `8787` 只是本机页面访问端口,**不是代理端口**,hosts 加速无需设置任何系统代理;可在界面"关于 → 管理界面端口"修改并持久化;
@@ -21,7 +22,7 @@ AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速�
 
 | 站点 | 域名数 | 覆盖 |
 |---|---|---|
-| GitHub | 9 | 主页/clone、API、raw、Release 下载、codeload、静态资源、Gist |
+| GitHub | 14 | 主页/clone、API、raw、Release 下载、codeload、静态资源、Gist、头像/图片/媒体资源 |
 | Docker Hub | 5 | registry API、认证、blob 下载、Web 管理页 |
 
 域名清单外置于 [assets/domains.yaml](assets/domains.yaml),可自行增删。

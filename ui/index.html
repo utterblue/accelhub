@@ -78,6 +78,7 @@
   .ip-main{font-size:11.5px;color:var(--text);white-space:nowrap}
   .ip-main.muted{color:var(--dim)}
   .ip-sub{font-size:10px;color:var(--dim);white-space:nowrap;margin-top:1px;line-height:1.5}
+  .ip-sub.err{color:var(--red);white-space:normal;word-break:break-all;line-height:1.45}
   td.lat{white-space:nowrap;font-variant-numeric:tabular-nums}
   .tag{font-size:10.5px;padding:2px 6px;border-radius:20px;background:var(--panel2);color:var(--muted);white-space:nowrap;display:inline-block}
   .tag.github{color:#e6edf3;background:rgba(255,255,255,.08)}
@@ -194,11 +195,15 @@ function renderOverview(sites){
     const accelerated = st.domains.filter(d=>d.inHosts).length;
     const measured = st.domains.filter(d=>d.latency>0);
     const avg = measured.length ? Math.round(measured.reduce((s,d)=>s+d.latency,0)/measured.length) : 0;
-    // 状态徽标以真实生效情况为准:开启但 hosts 里一条都没写入时明确提示"未生效"
+    // 状态徽标以真实生效情况为准:开启但 hosts 里一条都没写入时明确提示"未生效",
+    // 部分域名失败或最近一次测速异常时提示"部分生效 / 测速异常",绝不虚报"生效中"。
+    const total = st.domains.length;
     let pillCls='on', pillTxt='已开启 · 生效中';
     if(!st.enabled){ pillCls='off'; pillTxt='未开启'; }
     else if(st.testing){ pillCls='on'; pillTxt='测速中 · 请稍候'; }
     else if(accelerated===0){ pillCls='warn'; pillTxt='已开启 · 未生效'; }
+    else if(st.error){ pillCls='warn'; pillTxt='已开启 · 测速异常'; }
+    else if(accelerated<total){ pillCls='warn'; pillTxt='已开启 · 部分生效'; }
     const errLine = st.error ? `<div class="err-line ${accelerated===0&&!st.testing?'bad':''}" title="${esc(st.error)}">⚠ ${esc(st.error)}</div>` : '';
     const card = document.createElement('div'); card.className='card';
     card.innerHTML = `
@@ -261,7 +266,7 @@ function renderDomains(sites){
       </div>
       <div class="table-scroll">
         <table>
-          <colgroup><col><col style="width:132px"><col style="width:56px"><col style="width:70px"></colgroup>
+          <colgroup><col><col style="width:142px"><col style="width:56px"><col style="width:70px"></colgroup>
           <thead><tr><th>域名</th><th>当前 IP / 备用</th><th>延迟</th><th>真实生效</th></tr></thead>
           <tbody></tbody>
         </table>
@@ -280,7 +285,7 @@ function renderDomains(sites){
       let ipCell;
       if(shownIP) ipCell = `<div class="ip-main">${esc(shownIP)}</div>${backup}`;
       else if(d.testing) ipCell = `<div class="ip-main"><span class="spin sm"></span> 测速中…</div>`;
-      else if(d.error) ipCell = `<div class="ip-sub" title="${esc(d.error)}">未获取到可用 IP</div>`;
+      else if(d.error) ipCell = `<div class="ip-sub err" title="${esc(d.error)}">${esc(d.error)}</div>`;
       else ipCell = `<div class="ip-main muted">未加速</div>`;
       let latCell;
       if(d.latency>0) latCell = `${d.latency} ms`;

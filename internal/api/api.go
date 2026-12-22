@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,6 +64,14 @@ type siteStatus struct {
 // 默认值供本地开发构建)。
 var Version = "dev"
 
+// 后台健康巡检参数(变量便于测试注入)。
+var (
+	healthInterval  = 60 * time.Second // 巡检周期
+	healthFailLimit = 2                // 连续失败多少次触发自动重新测速
+	healthCooldown  = 5 * time.Minute  // 同一站点两次自动重测的最小间隔
+	healthCheckIP   = speedtest.CheckIPContext
+)
+
 // Server 管理界面服务。
 type Server struct {
 	Addr      string
@@ -85,6 +94,11 @@ type Server struct {
 	runs       map[string]int              // site -> 测速代次(取消/重启后旧任务不回写)
 	cancels    map[string]context.CancelFunc
 
+	// 后台健康巡检状态
+	healthFails map[string]int       // domain -> 连续巡检失败次数
+	healthRunAt map[string]time.Time // site -> 上次自动重新测速时间(冷却)
+	healthLogAt map[string]time.Time // site -> 上次巡检日志时间(限频)
+
 	// hostsMu 串行化 hosts 文件的读改写,避免并发测速互相覆盖条目。
 	hostsMu sync.Mutex
 
@@ -92,6 +106,9 @@ type Server struct {
 	httpMu  sync.Mutex
 	httpLn  net.Listener
 	httpSrv *http.Server
+
+	// measure 单域名测速入口(默认 measureDomain,测试可注入替身)。
+	measure func(context.Context, string) (string, speedtest.Result, error)
 }
 
 // New 创建服务。configPath 为域名清单路径。
@@ -105,32 +122,47 @@ func New(addr, configPath, hostsPath, logFile string) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		Addr:       addr,
-		hostsPath:  hostsPath,
-		sites:      sites,
-		log:        lg,
-		entries:    map[string]string{},
-		results:    map[string]speedtest.Result{},
-		lastAt:     map[string]time.Time{},
-		enabled:    map[string]bool{},
-		testing:    map[string]bool{},
-		domTesting: map[string]bool{},
-		domErr:     map[string]string{},
-		siteErr:    map[string]string{},
-		runs:       map[string]int{},
-		cancels:    map[string]context.CancelFunc{},
+		Addr:        addr,
+		hostsPath:   hostsPath,
+		sites:       sites,
+		log:         lg,
+		entries:     map[string]string{},
+		results:     map[string]speedtest.Result{},
+		lastAt:      map[string]time.Time{},
+		enabled:     map[string]bool{},
+		testing:     map[string]bool{},
+		domTesting:  map[string]bool{},
+		domErr:      map[string]string{},
+		siteErr:     map[string]string{},
+		runs:        map[string]int{},
+		cancels:     map[string]context.CancelFunc{},
+		healthFails: map[string]int{},
+		healthRunAt: map[string]time.Time{},
+		healthLogAt: map[string]time.Time{},
 	}
 	for _, site := range sites {
 		s.enabled[site.Name] = site.Enabled
 	}
 	// 继承 hosts 标记块中已生效的条目作为"上次成功结果":
 	// 重启后若新测速部分/全部失败,保守沿用旧条目而不把可用加速清空。
+	// 同时以 hosts 真值恢复站点启用状态:标记块里存在某站点任一域名即视为
+	// 该站点处于开启状态,避免"hosts 已加速但界面显示未开启"的状态不一致。
 	if live, err := hosts.ParseBlock(hostsPath); err == nil {
 		for domain, ip := range live {
 			s.entries[domain] = ip
+			s.results[domain] = speedtest.Result{Domain: domain, BestIP: ip}
+		}
+		for _, site := range sites {
+			for _, d := range site.Domains {
+				if _, ok := live[d.Name]; ok {
+					s.enabled[site.Name] = true
+					break
+				}
+			}
 		}
 	}
 	s.handler = s.routes()
+	s.measure = s.measureDomain
 	return s, nil
 }
 
@@ -169,6 +201,12 @@ func (s *Server) Start() error {
 	s.httpMu.Unlock()
 
 	s.log.OKf("Web 界面启动: http://%s", s.ListenAddr())
+	go s.healthLoop()
+	go func() {
+		// 启动后补测:hosts 中已开启但存在未生效域名的站点,后台自动补齐
+		time.Sleep(2 * time.Second)
+		s.startupRefresh()
+	}()
 	err = srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
@@ -476,6 +514,7 @@ func (s *Server) startMeasure(siteName string) {
 	for _, d := range site.Domains {
 		s.domTesting[d.Name] = true
 		delete(s.domErr, d.Name)
+		delete(s.healthFails, d.Name)
 	}
 	s.mu.Unlock()
 
@@ -496,7 +535,132 @@ func (s *Server) cancelMeasure(siteName string) {
 		for _, d := range site.Domains {
 			delete(s.domTesting, d.Name)
 			delete(s.domErr, d.Name)
+			delete(s.healthFails, d.Name)
 		}
+	}
+}
+
+// startupRefresh 启动后检查:已开启但 hosts 中缺少部分域名的站点自动补测。
+// 仅补测"有缺口"的站点,全部生效的站点交给后台健康巡检,不重复打扰网络。
+func (s *Server) startupRefresh() {
+	for _, site := range s.sites {
+		s.mu.Lock()
+		enabled := s.enabled[site.Name]
+		testing := s.testing[site.Name]
+		missing := false
+		if enabled && !testing {
+			for _, d := range site.Domains {
+				if s.entries[d.Name] == "" {
+					missing = true
+					break
+				}
+			}
+		}
+		s.mu.Unlock()
+		if enabled && !testing && missing {
+			s.log.Warnf("%s 启动恢复:存在未生效域名,正在后台补测", site.Name)
+			s.startMeasure(site.Name)
+		}
+	}
+}
+
+// healthLoop 后台定时巡检已开启站点的 hosts IP 可用性。
+// 线路变化/节点失效时自动重新测速并切换 IP,解决"时好时坏、访问不稳定"。
+func (s *Server) healthLoop() {
+	t := time.NewTicker(healthInterval)
+	defer t.Stop()
+	for range t.C {
+		s.healthTick()
+	}
+}
+
+// healthTick 巡检一轮:对当前 hosts 中每个已生效 IP 做 TLS/HTTP 校验;
+// 某站点出现连续 healthFailLimit 次不可用的域名时,自动触发该站点重新测速。
+// 巡检结果不写域名级运行日志,只记录站点级汇总。
+func (s *Server) healthTick() {
+	type target struct{ site, domain, ip string }
+
+	live := s.liveHosts()
+	s.mu.Lock()
+	var targets []target
+	for _, site := range s.sites {
+		if !s.enabled[site.Name] || s.testing[site.Name] {
+			continue
+		}
+		for _, d := range site.Domains {
+			if s.domTesting[d.Name] {
+				continue
+			}
+			// 以 hosts 中的真实 IP 为准;hosts 缺失时回退到内存记录
+			ip := live[d.Name]
+			if ip == "" {
+				ip = s.entries[d.Name]
+			}
+			if ip != "" {
+				targets = append(targets, target{site.Name, d.Name, ip})
+			}
+		}
+	}
+	s.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	bad := make(map[string]int) // site -> 本轮达到失败阈值的域名数
+	var badMu sync.Mutex
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		t := t
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			ok := healthCheckIP(ctx, t.domain, t.ip)
+			cancel()
+
+			s.mu.Lock()
+			if ok {
+				delete(s.healthFails, t.domain)
+				// 当前 IP 恢复可用:清掉之前的失败标记(仅当 IP 未变)
+				if s.entries[t.domain] == t.ip && !s.domTesting[t.domain] {
+					delete(s.domErr, t.domain)
+				}
+				s.mu.Unlock()
+				return
+			}
+			s.healthFails[t.domain]++
+			n := s.healthFails[t.domain]
+			s.mu.Unlock()
+
+			if n >= healthFailLimit {
+				badMu.Lock()
+				bad[t.site]++
+				badMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	for siteName, n := range bad {
+		s.mu.Lock()
+		skip := !s.enabled[siteName] || s.testing[siteName] ||
+			time.Since(s.healthRunAt[siteName]) < healthCooldown
+		logIt := false
+		if !skip {
+			s.healthRunAt[siteName] = time.Now()
+			if time.Since(s.healthLogAt[siteName]) >= 2*time.Minute {
+				s.healthLogAt[siteName] = time.Now()
+				logIt = true
+			}
+		}
+		s.mu.Unlock()
+		if skip {
+			continue
+		}
+		if logIt {
+			s.log.Warnf("%s 自动巡检:检测到 %d 个域名线路异常,开始自动重新测速", siteName, n)
+		}
+		s.startMeasure(siteName)
 	}
 }
 
@@ -521,7 +685,7 @@ func (s *Server) runMeasure(ctx context.Context, site *config.Site, gen int) {
 			if ctx.Err() != nil {
 				return
 			}
-			ip, res, err := s.measureDomain(ctx, d.Name)
+			ip, res, err := s.measure(ctx, d.Name)
 			if ctx.Err() != nil || !s.isCurrent(site.Name, gen) {
 				return
 			}
@@ -564,10 +728,11 @@ func (s *Server) runMeasure(ctx context.Context, site *config.Site, gen int) {
 }
 
 // measureDomain 采集 + 测速单个域名;偶发失败重试一次。
+// 返回给界面/日志的错误统一为简洁中文摘要(详细技术原因放在括号内)。
 func (s *Server) measureDomain(ctx context.Context, domain string) (string, speedtest.Result, error) {
 	cands, err := collector.CollectContext(ctx, domain)
 	if err != nil {
-		return "", speedtest.Result{}, err
+		return "", speedtest.Result{}, fmt.Errorf("未获取到候选 IP")
 	}
 	res, err := speedtest.TestContext(ctx, domain, candidateIPs(cands))
 	if err != nil && ctx.Err() == nil {
@@ -578,7 +743,14 @@ func (s *Server) measureDomain(ctx context.Context, domain string) (string, spee
 		}
 	}
 	if err != nil {
-		return "", speedtest.Result{}, err
+		msg := "候选 IP 均不可用"
+		switch {
+		case strings.Contains(err.Error(), "TLS/HTTP"):
+			msg = "TLS 校验全部失败(线路可能被阻断)"
+		case strings.Contains(err.Error(), "candidates failed"):
+			msg = "候选 IP 无法连接(443 超时或被重置)"
+		}
+		return "", speedtest.Result{}, fmt.Errorf("%s", msg)
 	}
 	return res.BestIP, res, nil
 }
@@ -603,7 +775,14 @@ func (s *Server) finishMeasure(siteName string, gen int, success, failed int) {
 	if writeErr != nil {
 		s.siteErr[siteName] = "更新 hosts 失败: " + writeErr.Error()
 	} else {
-		delete(s.siteErr, siteName)
+		switch {
+		case failed > 0 && success == 0:
+			s.siteErr[siteName] = fmt.Sprintf("全部 %d 个域名测速失败,hosts 未写入;请检查网络后点击「立即刷新 IP」重试", failed)
+		case failed > 0:
+			s.siteErr[siteName] = fmt.Sprintf("%d 个域名测速失败,其余已更新(详见下方清单)", failed)
+		default:
+			delete(s.siteErr, siteName)
+		}
 	}
 	s.mu.Unlock()
 
@@ -629,15 +808,19 @@ func (s *Server) recordDomainSuccess(domain, ip string, res speedtest.Result, at
 	s.lastAt[domain] = at
 	delete(s.domErr, domain)
 	delete(s.domTesting, domain)
+	delete(s.healthFails, domain)
 }
 
 // recordDomainFailure 记录单个域名本次测速失败原因;保留其上次成功结果
 // (entries/results 不删除),避免刷新失败把原本生效的 hosts 条目冲掉。
+// 同时更新 lastAt,让"上次测速"反映最近一次尝试时间(即使失败)。
 func (s *Server) recordDomainFailure(domain, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.domErr[domain] = msg
+	s.lastAt[domain] = time.Now()
 	delete(s.domTesting, domain)
+	delete(s.healthFails, domain)
 }
 
 // rebuildHosts 按已开启站点重建 hosts 标记块。

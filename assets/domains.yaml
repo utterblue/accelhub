@@ -22,8 +22,18 @@ sites:
         purpose: "Packages 下载"
       - name: gist.github.com
         purpose: "Gist"
-      - name: support-cdn.github.com
-        purpose: "帮助站资源"
+      - name: avatars.githubusercontent.com
+        purpose: "用户头像"
+      - name: camo.githubusercontent.com
+        purpose: "README 外链图片代理"
+      - name: user-images.githubusercontent.com
+        purpose: "Issue / PR 图片"
+      - name: private-user-images.githubusercontent.com
+        purpose: "私有仓库图片"
+      - name: media.githubusercontent.com
+        purpose: "媒体文件"
+      - name: release-assets.githubusercontent.com
+        purpose: "Release 附件"
 
   - name: dockerhub
     enabled: false

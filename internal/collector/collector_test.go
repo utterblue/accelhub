@@ -27,8 +27,8 @@ func TestValidPublicIPv4(t *testing.T) {
 		{"100.64.0.1", false},  // CGNAT
 		{"100.127.255.1", false},
 		{"100.63.255.255", true},
-		{"0.0.0.0", false},      // 未指定
-		{"::1", false},          // IPv6
+		{"0.0.0.0", false}, // 未指定
+		{"::1", false},     // IPv6
 		{"2001:4860:4860::8888", false},
 		{"not-an-ip", false},
 		{"", false},
@@ -93,9 +93,9 @@ func TestCollectEarlyReturn(t *testing.T) {
 		collectBudget, collectGrace = oldBudget, oldGrace
 	}()
 	dohProviders = []dohProvider{
-		{"fast-1", s1.URL},
-		{"fast-2", s2.URL},
-		{"slow", slow.URL},
+		{"fast-1", "dnspod", s1.URL},
+		{"fast-2", "alidns", s2.URL},
+		{"slow", "cloudflare", slow.URL},
 	}
 	collectBudget = 2 * time.Second
 	collectGrace = 80 * time.Millisecond
@@ -115,5 +115,80 @@ func TestCollectEarlyReturn(t *testing.T) {
 	}
 	if !got["93.184.216.34"] || !got["1.1.1.1"] {
 		t.Errorf("缺少快速来源结果: %v", cands)
+	}
+}
+
+// TestCollectAlwaysIncludesSeeds 验证即使 DoH 只返回污染 IP,Docker Hub
+// 域名的内置种子 IP 仍会进入候选(后续由 TLS 校验筛掉污染 IP)。
+func TestCollectAlwaysIncludesSeeds(t *testing.T) {
+	poison := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/dns-json")
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"name":"auth.docker.io.","type":1,"data":"199.96.62.41"}]}`)
+	}))
+	defer poison.Close()
+
+	oldProviders := dohProviders
+	oldBudget := collectBudget
+	defer func() {
+		dohProviders = oldProviders
+		collectBudget = oldBudget
+	}()
+	dohProviders = []dohProvider{{"poison", "alidns", poison.URL}}
+	collectBudget = 400 * time.Millisecond
+
+	cands, err := CollectContext(context.Background(), "auth.docker.io")
+	if err != nil {
+		t.Fatalf("CollectContext: %v", err)
+	}
+	got := map[string]string{}
+	for _, c := range cands {
+		got[c.IP] = c.Source
+	}
+	if got["34.226.69.105"] != "seed" {
+		t.Errorf("缺少内置种子候选: %v", cands)
+	}
+	if _, ok := got["199.96.62.41"]; !ok {
+		t.Errorf("DoH 返回的候选应保留(交由 TLS 校验过滤): %v", cands)
+	}
+}
+
+// TestCollectEarlyReturnNeedsDNSPod 验证仅 AliDNS 应答不会触发早返回,
+// 必须等到 DNSPod 应答后才提前结束,避免污染结果抢先截断真实解析。
+func TestCollectEarlyReturnNeedsDNSPod(t *testing.T) {
+	fast := func(ip string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/dns-json")
+			fmt.Fprintf(w, `{"Status":0,"Answer":[{"name":"example.test.","type":1,"data":%q}]}`, ip)
+		}))
+	}
+	a1 := fast("199.96.62.41")
+	defer a1.Close()
+	a2 := fast("31.13.84.34")
+	defer a2.Close()
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+
+	oldProviders := dohProviders
+	oldBudget, oldGrace := collectBudget, collectGrace
+	defer func() {
+		dohProviders = oldProviders
+		collectBudget, collectGrace = oldBudget, oldGrace
+	}()
+	dohProviders = []dohProvider{
+		{"a1", "alidns", a1.URL},
+		{"a2", "alidns", a2.URL},
+		{"slow", "cloudflare", slow.URL},
+	}
+	collectBudget = 300 * time.Millisecond
+	collectGrace = 50 * time.Millisecond
+
+	start := time.Now()
+	if _, err := CollectContext(context.Background(), "example.test"); err != nil {
+		t.Fatalf("CollectContext: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
+		t.Errorf("仅 AliDNS 应答不应早返回,实际耗时 %v", elapsed)
 	}
 }

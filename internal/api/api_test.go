@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,8 +365,9 @@ func TestPartialFailureKeepsPreviousHosts(t *testing.T) {
 	if d0.LastTest != t2.Format(time.RFC3339) {
 		t.Errorf("github.com lastTest = %q, want %q", d0.LastTest, t2.Format(time.RFC3339))
 	}
-	if d1.LastTest != t1.Format(time.RFC3339) {
-		t.Errorf("api.github.com lastTest = %q, want %q", d1.LastTest, t1.Format(time.RFC3339))
+	// 失败域名的"上次测速"更新为最近一次尝试时间(不再停留在上次成功时间)
+	if d1.LastTest == "" || d1.LastTest == t1.Format(time.RFC3339) {
+		t.Errorf("api.github.com lastTest 应更新为最近尝试时间, got %q", d1.LastTest)
 	}
 
 	live, err := hosts.ParseBlock(hostsPath)
@@ -376,5 +379,203 @@ func TestPartialFailureKeepsPreviousHosts(t *testing.T) {
 	}
 	if lines := srv.log.Lines(50); len(lines) != 0 {
 		t.Errorf("域名测速明细不应写入运行日志: %v", lines)
+	}
+}
+
+// TestStartupInfersEnabledFromHosts 验证重启后按 hosts 标记块恢复站点启用状态,
+// 不会出现"hosts 已加速但界面显示未开启"的不一致。
+func TestStartupInfersEnabledFromHosts(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	content := "# user hosts\n" + hosts.BeginMarker + "\n140.82.121.4 github.com\n" + hosts.EndMarker + "\n"
+	if err := os.WriteFile(hostsPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "domains.yaml")
+	cfg := `sites:
+  - name: github
+    enabled: false
+    domains:
+      - name: github.com
+        purpose: "主页"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New("127.0.0.1:0", cfgPath, hostsPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleState(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var resp struct {
+		Sites []siteStatus `json:"sites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gh := resp.Sites[0]
+	if !gh.Enabled {
+		t.Error("hosts 标记块存在时站点应恢复为已开启")
+	}
+	d := gh.Domains[0]
+	if !d.InHosts || d.IP != "140.82.121.4" || d.TestIP != "140.82.121.4" {
+		t.Errorf("域名状态未恢复: %+v", d)
+	}
+}
+
+// TestAllFailedSetsSiteError 验证全部域名测速失败时给出站点级失败摘要,
+// 供界面显示"已开启 · 未生效"并解释原因。
+func TestAllFailedSetsSiteError(t *testing.T) {
+	srv := newTestServer(t)
+	srv.mu.Lock()
+	srv.enabled["github"] = true
+	srv.runs["github"] = 1
+	srv.testing["github"] = true
+	srv.mu.Unlock()
+
+	srv.finishMeasure("github", 1, 0, 2)
+
+	rec := httptest.NewRecorder()
+	srv.handleState(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	var resp struct {
+		Sites []siteStatus `json:"sites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gh := resp.Sites[0]
+	if gh.Testing {
+		t.Error("测速结束后 testing 应为 false")
+	}
+	if gh.Error == "" {
+		t.Fatal("全部失败时应设置站点级错误摘要")
+	}
+	if !strings.Contains(gh.Error, "全部 2 个域名测速失败") {
+		t.Errorf("站点级错误摘要 = %q", gh.Error)
+	}
+}
+
+// TestHealthTickAutoRemeasures 验证后台巡检:当前 IP 连续不可用时自动触发重新测速,
+// 新 IP 写入 hosts;日志只记站点级汇总,不含域名级测速明细。
+func TestHealthTickAutoRemeasures(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	content := "# user hosts\n" + hosts.BeginMarker + "\n140.82.121.4 github.com\n" + hosts.EndMarker + "\n"
+	if err := os.WriteFile(hostsPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "domains.yaml")
+	cfg := `sites:
+  - name: github
+    enabled: false
+    domains:
+      - name: github.com
+        purpose: "主页"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New("127.0.0.1:0", cfgPath, hostsPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldCheck, oldLimit, oldCooldown := healthCheckIP, healthFailLimit, healthCooldown
+	defer func() {
+		healthCheckIP, healthFailLimit, healthCooldown = oldCheck, oldLimit, oldCooldown
+	}()
+	healthCheckIP = func(context.Context, string, string) bool { return false }
+	healthFailLimit = 2
+	healthCooldown = 0
+	srv.measure = func(_ context.Context, domain string) (string, speedtest.Result, error) {
+		return "140.82.121.9", speedtest.Result{Domain: domain, BestIP: "140.82.121.9", Latency: 50}, nil
+	}
+
+	// 第一轮:失败计数 1,未达阈值,不重测
+	srv.healthTick()
+	srv.mu.Lock()
+	if srv.testing["github"] || srv.healthFails["github.com"] != 1 {
+		t.Errorf("第一轮不应触发重测: testing=%v fails=%d", srv.testing["github"], srv.healthFails["github.com"])
+	}
+	srv.mu.Unlock()
+
+	// 第二轮:达到阈值,自动重测并写入新 IP
+	srv.healthTick()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		busy := srv.testing["github"]
+		srv.mu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	live, err := hosts.ParseBlock(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live["github.com"] != "140.82.121.9" {
+		t.Errorf("巡检自动重测后 hosts 未更新: %v", live)
+	}
+	lines := srv.log.Lines(50)
+	if len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "自动巡检") {
+		t.Errorf("缺少站点级巡检日志: %v", lines)
+	}
+	for _, ln := range lines {
+		if strings.Contains(ln, "github.com") || strings.Contains(ln, "140.82.121") {
+			t.Errorf("运行日志不应包含域名/测速 IP 明细: %q", ln)
+		}
+	}
+}
+
+// TestStartupRefreshFillsMissingDomains 验证启动时 hosts 只有部分域名时,
+// 后台自动补测缺失域名并写入 hosts。
+func TestStartupRefreshFillsMissingDomains(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	content := "# user hosts\n" + hosts.BeginMarker + "\n140.82.121.4 github.com\n" + hosts.EndMarker + "\n"
+	if err := os.WriteFile(hostsPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "domains.yaml")
+	cfg := `sites:
+  - name: github
+    enabled: false
+    domains:
+      - name: github.com
+        purpose: "主页"
+      - name: api.github.com
+        purpose: "API"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New("127.0.0.1:0", cfgPath, hostsPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.measure = func(_ context.Context, domain string) (string, speedtest.Result, error) {
+		ip := map[string]string{"github.com": "140.82.121.4", "api.github.com": "140.82.113.6"}[domain]
+		return ip, speedtest.Result{Domain: domain, BestIP: ip, Latency: 60}, nil
+	}
+	srv.startupRefresh()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		busy := srv.testing["github"]
+		srv.mu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	live, err := hosts.ParseBlock(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live["github.com"] != "140.82.121.4" || live["api.github.com"] != "140.82.113.6" {
+		t.Errorf("启动补测未补齐 hosts: %v", live)
 	}
 }

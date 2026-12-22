@@ -19,7 +19,10 @@ import (
 )
 
 // maxVerifyCandidates 单域名最多并发做 TLS/HTTP 校验的候选数。
-const maxVerifyCandidates = 12
+// 国内 DNS 污染可能一次返回十几个假 IP(且 TCP 延迟很低),只校验前 5 个
+// 会把排在后面的真实 IP(尤其是内置种子)挤掉;并发校验不增加整体耗时,
+// 因此放宽到 32,覆盖所有来源去重后的候选。
+const maxVerifyCandidates = 32
 
 // Result 单域名测速结果。
 type Result struct {
@@ -73,6 +76,12 @@ func certCoversDomain(cert *x509.Certificate, domain string) bool {
 // tlsOK 验证 IP 确实承载该域名的 TLS 服务。
 func tlsOK(domain, ip string) bool {
 	return tlsOKContext(context.Background(), domain, ip)
+}
+
+// CheckIPContext 校验指定 IP 当前是否仍承载该域名的可用 TLS/HTTP 服务。
+// 供后台巡检与故障切换复用:与测速使用同一套严格校验(直连 + 证书匹配 + 非 5xx)。
+func CheckIPContext(ctx context.Context, domain, ip string) bool {
+	return tlsOKContext(ctx, domain, ip)
 }
 
 // tlsOKContext 强制直连 ip:443(不走系统代理),以 domain 作为 SNI 完成证书校验,
