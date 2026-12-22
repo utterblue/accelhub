@@ -141,3 +141,25 @@ func TestParseBlock(t *testing.T) {
 		t.Errorf("解析结果错误: %v", entries)
 	}
 }
+
+func TestRemoveWithoutBlockKeepsContent(t *testing.T) {
+	path := writeTemp(t, userHosts)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != userHosts {
+		t.Errorf("无标记块时 Remove 改动了 hosts:/n got: %q\nwant: %q", string(got), userHosts)
+	}
+	after, _ := os.Stat(path)
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("无标记块时 Remove 不应重写文件(mtime 变化)")
+	}
+	if matches, _ := filepath.Glob(path + ".bak-*"); len(matches) != 0 {
+		t.Errorf("无标记块时不应产生备份: %v", matches)
+	}
+}

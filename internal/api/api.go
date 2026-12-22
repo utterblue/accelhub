@@ -1,16 +1,18 @@
 // Package api 提供 Web 管理界面的 HTTP 服务,仅绑定 127.0.0.1。
 //
 // 路由:
-//   GET  /              内嵌 UI(go:embed)
-//   GET  /api/state     站点/域名/当前 IP/延迟/模式
-//   POST /api/toggle    开关某站点 {site, enabled}
-//   POST /api/refresh   重测某站点 {site}
-//   GET  /api/logs      最近日志
+//
+//	GET  /              内嵌 UI(go:embed)
+//	GET  /api/state     站点/域名/当前 IP/延迟/模式
+//	POST /api/toggle    开关某站点 {site, enabled}
+//	POST /api/refresh   重测某站点 {site}
+//	GET  /api/logs      最近日志
 //
 // 远程访问需经 fnOS 安全入口转发并启用 Token(M5 完善)。
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"accelhub/internal/collector"
@@ -32,12 +35,16 @@ import (
 
 // domainStatus 单个域名的展示状态。
 type domainStatus struct {
-	Name    string `json:"name"`
-	Purpose string `json:"purpose"`
-	IP      string `json:"ip"`      // hosts 文件中真实生效的 IP(真值)
-	Latency int    `json:"latency"` // 毫秒
-	Backup  string `json:"backup"`  // 备用 IP
-	InHosts bool   `json:"inHosts"` // 加速是否真实生效(hosts 中存在该条目)
+	Name     string `json:"name"`
+	Purpose  string `json:"purpose"`
+	IP       string `json:"ip"`      // hosts 文件中真实生效的 IP(真值)
+	TestIP   string `json:"testIp"`  // 最近一次测速选出的 IP(实时,hosts 尚未写入时也可见)
+	Latency  int    `json:"latency"` // 毫秒
+	Backup   string `json:"backup"`  // 备用 IP
+	InHosts  bool   `json:"inHosts"` // 加速是否真实生效(hosts 中存在该条目)
+	Testing  bool   `json:"testing"`
+	Error    string `json:"error,omitempty"`    // 最近一次测速失败原因(成功/关闭后清空)
+	LastTest string `json:"lastTest,omitempty"` // 该域名最近一次测速成功时间(RFC3339)
 }
 
 // siteStatus 站点级状态。
@@ -46,9 +53,10 @@ type siteStatus struct {
 	Enabled  bool           `json:"enabled"`
 	Mode     string         `json:"mode"` // hosts | off
 	Domains  []domainStatus `json:"domains"`
-	AvgMS    int            `json:"avgMs"`     // 平均延迟
-	LastTest string         `json:"lastTest"`  // RFC3339
-	Testing  bool           `json:"testing"`   // 正在测速中
+	AvgMS    int            `json:"avgMs"`    // 平均延迟
+	LastTest string         `json:"lastTest"` // RFC3339
+	Testing  bool           `json:"testing"`  // 正在测速中
+	Error    string         `json:"error,omitempty"`
 }
 
 // Version 当前版本号(构建时经 -ldflags "-X accelhub/internal/api.Version=..." 注入;
@@ -65,12 +73,20 @@ type Server struct {
 	// SettingsFile 管理界面端口设置持久化文件路径(为空则不持久化)。
 	SettingsFile string
 
-	mu      sync.Mutex
-	entries map[string]string           // 域名 -> 当前 IP(全部已开启站点)
-	results map[string]speedtest.Result // 域名 -> 最近测速结果
-	lastAt  map[string]time.Time
-	enabled map[string]bool // site -> enabled
-	testing map[string]bool // site -> 正在测速
+	mu         sync.Mutex
+	entries    map[string]string           // 域名 -> 当前 IP(全部站点最近成功结果)
+	results    map[string]speedtest.Result // 域名 -> 最近测速结果
+	lastAt     map[string]time.Time        // 域名 -> 最近测速成功时间
+	enabled    map[string]bool             // site -> enabled
+	testing    map[string]bool             // site -> 正在测速
+	domTesting map[string]bool             // domain -> 正在测速
+	domErr     map[string]string           // domain -> 最近一次失败原因
+	siteErr    map[string]string           // site -> 最近一次测速/写 hosts 错误摘要
+	runs       map[string]int              // site -> 测速代次(取消/重启后旧任务不回写)
+	cancels    map[string]context.CancelFunc
+
+	// hostsMu 串行化 hosts 文件的读改写,避免并发测速互相覆盖条目。
+	hostsMu sync.Mutex
 
 	handler http.Handler
 	httpMu  sync.Mutex
@@ -89,18 +105,30 @@ func New(addr, configPath, hostsPath, logFile string) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		Addr:      addr,
-		hostsPath: hostsPath,
-		sites:     sites,
-		log:       lg,
-		entries:   map[string]string{},
-		results:   map[string]speedtest.Result{},
-		lastAt:    map[string]time.Time{},
-		enabled:   map[string]bool{},
-		testing:   map[string]bool{},
+		Addr:       addr,
+		hostsPath:  hostsPath,
+		sites:      sites,
+		log:        lg,
+		entries:    map[string]string{},
+		results:    map[string]speedtest.Result{},
+		lastAt:     map[string]time.Time{},
+		enabled:    map[string]bool{},
+		testing:    map[string]bool{},
+		domTesting: map[string]bool{},
+		domErr:     map[string]string{},
+		siteErr:    map[string]string{},
+		runs:       map[string]int{},
+		cancels:    map[string]context.CancelFunc{},
 	}
 	for _, site := range sites {
 		s.enabled[site.Name] = site.Enabled
+	}
+	// 继承 hosts 标记块中已生效的条目作为"上次成功结果":
+	// 重启后若新测速部分/全部失败,保守沿用旧条目而不把可用加速清空。
+	if live, err := hosts.ParseBlock(hostsPath); err == nil {
+		for domain, ip := range live {
+			s.entries[domain] = ip
+		}
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -196,9 +224,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 // writeState 渲染当前状态(内部调用,不做方法检查)。
 func (s *Server) writeState(w http.ResponseWriter) {
+	// 先读 hosts(其内部有 hostsMu),再进 s.mu,保持锁顺序 hostsMu -> s.mu
+	live := s.liveHosts()
+
 	s.mu.Lock()
 	out := make([]siteStatus, 0, len(s.sites))
-	live := s.liveHosts()
 	for _, site := range s.sites {
 		st := siteStatus{
 			Name:     site.Name,
@@ -206,6 +236,7 @@ func (s *Server) writeState(w http.ResponseWriter) {
 			Mode:     "off",
 			LastTest: "",
 			Testing:  s.testing[site.Name],
+			Error:    s.siteErr[site.Name],
 			Domains:  make([]domainStatus, 0, len(site.Domains)),
 		}
 		if s.enabled[site.Name] {
@@ -214,18 +245,29 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		var sum, n int
 		var last time.Time
 		for _, d := range site.Domains {
-			ds := domainStatus{Name: d.Name, Purpose: d.Purpose}
+			ds := domainStatus{
+				Name:    d.Name,
+				Purpose: d.Purpose,
+				Testing: s.domTesting[d.Name],
+				Error:   s.domErr[d.Name],
+			}
 			// 真值:hosts 文件中真实存在的条目
 			if ip, ok := live[d.Name]; ok {
 				ds.IP = ip
 				ds.InHosts = true
 			}
 			if res, ok := s.results[d.Name]; ok {
+				ds.TestIP = res.BestIP
 				ds.Latency = res.Latency
 				ds.Backup = res.BackupIP
-				sum += res.Latency
-				n++
-				if la := s.lastAt[d.Name]; la.After(last) {
+				if res.Latency > 0 {
+					sum += res.Latency
+					n++
+				}
+			}
+			if la, ok := s.lastAt[d.Name]; ok && !la.IsZero() {
+				ds.LastTest = la.Format(time.RFC3339)
+				if la.After(last) {
 					last = la
 				}
 			}
@@ -233,6 +275,8 @@ func (s *Server) writeState(w http.ResponseWriter) {
 		}
 		if n > 0 {
 			st.AvgMS = sum / n
+		}
+		if !last.IsZero() {
 			st.LastTest = last.Format(time.RFC3339)
 		}
 		out = append(out, st)
@@ -253,6 +297,8 @@ func (s *Server) writeState(w http.ResponseWriter) {
 
 // liveHosts 解析 hosts 文件中的标记块(真实生效条目,真值)。
 func (s *Server) liveHosts() map[string]string {
+	s.hostsMu.Lock()
+	defer s.hostsMu.Unlock()
 	entries, err := hosts.ParseBlock(s.hostsPath)
 	if err != nil {
 		return map[string]string{}
@@ -279,29 +325,25 @@ func (s *Server) handleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	s.enabled[req.Site] = req.Enabled
-	s.mu.Unlock()
-
 	if req.Enabled {
-		// 异步测速:立即返回"测速中"状态,后台完成测速与 hosts 写入,
-		// 界面轮询可看到"测速中 → 生效中"的完整过渡(同步等待会让界面
-		// 长时间无响应,测速期间也无法取消)。
 		s.mu.Lock()
-		s.testing[req.Site] = true
+		s.enabled[req.Site] = true
 		s.mu.Unlock()
-		go func() {
-			if err := s.measureSite(req.Site); err != nil {
-				s.log.Warnf("开启 %s 测速部分失败: %v", req.Site, err)
-			}
-			// measureSite 内部 defer 已清除 testing 标记
-		}()
+		// 异步测速:立即返回"测速中"状态,各域名结果在后台逐项实时回写,
+		// 界面轮询可看到"测速中 → 已生效/失败"的完整过渡。
 		s.log.OKf("已开启 %s(hosts 直连,正在后台测速)", req.Site)
+		s.startMeasure(req.Site)
 	} else {
+		s.mu.Lock()
+		s.enabled[req.Site] = false
+		delete(s.siteErr, req.Site)
+		s.mu.Unlock()
+		s.cancelMeasure(req.Site)
 		if err := s.rebuildHosts(); err != nil {
 			// 关闭失败:回滚开关状态
 			s.mu.Lock()
 			s.enabled[req.Site] = true
+			s.siteErr[req.Site] = "还原 hosts 失败: " + err.Error()
 			s.mu.Unlock()
 			s.log.Errf("关闭 %s 还原 hosts 失败: %v", req.Site, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -319,7 +361,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var req struct{ Site string `json:"site"` }
+	var req struct {
+		Site string `json:"site"`
+	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -328,22 +372,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown site", http.StatusBadRequest)
 		return
 	}
-	// 异步测速:立即返回,界面轮询显示"测速中 → 完成"
-	s.mu.Lock()
-	s.testing[req.Site] = true
-	s.mu.Unlock()
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			s.testing[req.Site] = false
-			s.mu.Unlock()
-		}()
-		if err := s.measureSite(req.Site); err != nil {
-			s.log.Warnf("刷新 %s: %v", req.Site, err)
-			return
-		}
-		s.log.OKf("已刷新 %s 的加速 IP", req.Site)
-	}()
+	// 异步测速:立即返回,界面轮询实时显示逐域结果
+	s.log.OKf("开始刷新 %s 的加速 IP", req.Site)
+	s.startMeasure(req.Site)
 	s.writeState(w)
 }
 
@@ -424,102 +455,237 @@ func (s *Server) siteByName(name string) *config.Site {
 	return nil
 }
 
-// measureSite 对站点全部域名测速并重建 hosts 块。
-// 注意:遍历 site.Domains 而非 EnabledDomains —— 站点开关是运行时状态
-// (s.enabled),配置文件中的 enabled 仅是初始默认值。
-func (s *Server) measureSite(siteName string) error {
-	site := s.siteByName(siteName)
-	if site == nil {
-		return fmt.Errorf("unknown site %q", siteName)
-	}
-
-	// 标记测速中,供界面显示"测速中"而非"已生效"
-	s.mu.Lock()
-	s.testing[siteName] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.testing[siteName] = false
-		s.mu.Unlock()
-	}()
-
-	newEntries := map[string]string{}
-	newResults := map[string]speedtest.Result{}
-
-	for _, d := range site.Domains {
-		cands, err := collector.Collect(d.Name)
-		if err != nil {
-			s.log.Warnf("采集 %s 失败: %v", d.Name, err)
-			continue
-		}
-		res, err := speedtest.Test(d.Name, candidateIPs(cands))
-		if err != nil {
-			// 网络抖动导致的偶发失败:重试一次
-			s.log.Warnf("测速 %s 失败: %v(重试)", d.Name, err)
-			time.Sleep(500 * time.Millisecond)
-			res, err = speedtest.Test(d.Name, candidateIPs(cands))
-		}
-		if err != nil {
-			s.log.Warnf("测速 %s 失败: %v", d.Name, err)
-			continue
-		}
-		newEntries[d.Name] = res.BestIP
-		newResults[d.Name] = res
-		s.log.Infof("测速 %s → %s %dms", d.Name, res.BestIP, res.Latency)
-	}
-
-	s.applySiteResults(siteName, newEntries, newResults, time.Now())
-	return s.rebuildHosts()
-}
-
-// applySiteResults 把单个站点的最新测速结果合并进全局状态。
-// 只替换该站点自身域名的旧条目,保留其他站点的 entries/results/lastAt,
-// 避免刷新/开启一个站点时把另一个站点已测得的数据清空。
-func (s *Server) applySiteResults(siteName string, entries map[string]string, results map[string]speedtest.Result, at time.Time) {
+// startMeasure 启动(或重启)某站点的后台测速任务。
+// 同一站点同一时刻只保留一个任务:再次触发会取消旧任务并递增代次,
+// 旧任务后续结果不会回写状态。
+func (s *Server) startMeasure(siteName string) {
 	site := s.siteByName(siteName)
 	if site == nil {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if cancel := s.cancels[siteName]; cancel != nil {
+		cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancels[siteName] = cancel
+	s.runs[siteName]++
+	gen := s.runs[siteName]
+	s.testing[siteName] = true
+	delete(s.siteErr, siteName)
 	for _, d := range site.Domains {
-		delete(s.entries, d.Name)
-		delete(s.results, d.Name)
-		delete(s.lastAt, d.Name)
+		s.domTesting[d.Name] = true
+		delete(s.domErr, d.Name)
 	}
-	for domain, ip := range entries {
-		s.entries[domain] = ip
+	s.mu.Unlock()
+
+	go s.runMeasure(ctx, site, gen)
+}
+
+// cancelMeasure 取消某站点在途测速并清理"测速中"标记。
+func (s *Server) cancelMeasure(siteName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel := s.cancels[siteName]; cancel != nil {
+		cancel()
+		delete(s.cancels, siteName)
 	}
-	for domain, res := range results {
-		s.results[domain] = res
-		s.lastAt[domain] = at
+	s.runs[siteName]++
+	s.testing[siteName] = false
+	if site := s.siteByName(siteName); site != nil {
+		for _, d := range site.Domains {
+			delete(s.domTesting, d.Name)
+			delete(s.domErr, d.Name)
+		}
 	}
 }
 
-// rebuildHosts 按已开启站点重建 hosts 标记块。
-func (s *Server) rebuildHosts() error {
+// isCurrent 判断某站点的测速代次是否仍是最新。
+func (s *Server) isCurrent(siteName string, gen int) bool {
 	s.mu.Lock()
-	enabled := map[string]bool{}
-	for k, v := range s.enabled {
-		enabled[k] = v
-	}
-	entries := map[string]string{}
-	for _, site := range s.sites {
-		if enabled[site.Name] {
-			for _, d := range site.Domains {
-				if ip, ok := s.entries[d.Name]; ok {
-					entries[d.Name] = ip
+	defer s.mu.Unlock()
+	return s.runs[siteName] == gen
+}
+
+// runMeasure 并发测速站点下全部域名,每完成一个域名立即回写状态并落盘 hosts
+// (加速总览清单实时显示 IP/延迟/生效状态),全部结束后汇总收尾。
+func (s *Server) runMeasure(ctx context.Context, site *config.Site, gen int) {
+	const workers = 4
+	jobs := make(chan config.Domain)
+	var wg sync.WaitGroup
+	var success, failed atomic.Int32
+
+	worker := func() {
+		defer wg.Done()
+		for d := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			ip, res, err := s.measureDomain(ctx, d.Name)
+			if ctx.Err() != nil || !s.isCurrent(site.Name, gen) {
+				return
+			}
+			if err != nil {
+				failed.Add(1)
+				s.recordDomainFailure(d.Name, err.Error())
+				continue
+			}
+			success.Add(1)
+			s.recordDomainSuccess(d.Name, ip, res, time.Now())
+			// 逐域名实时落盘 hosts:该域名测完立即生效,加速总览同时显示真实 IP 与生效状态
+			if err := s.rebuildHosts(); err != nil {
+				s.mu.Lock()
+				if s.runs[site.Name] == gen {
+					s.siteErr[site.Name] = "更新 hosts 失败: " + err.Error()
 				}
+				s.mu.Unlock()
+			}
+		}
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go worker()
+	}
+	for _, d := range site.Domains {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case jobs <- d:
+		case <-ctx.Done():
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if ctx.Err() != nil || !s.isCurrent(site.Name, gen) {
+		return
+	}
+	s.finishMeasure(site.Name, gen, int(success.Load()), int(failed.Load()))
+}
+
+// measureDomain 采集 + 测速单个域名;偶发失败重试一次。
+func (s *Server) measureDomain(ctx context.Context, domain string) (string, speedtest.Result, error) {
+	cands, err := collector.CollectContext(ctx, domain)
+	if err != nil {
+		return "", speedtest.Result{}, err
+	}
+	res, err := speedtest.TestContext(ctx, domain, candidateIPs(cands))
+	if err != nil && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+			res, err = speedtest.TestContext(ctx, domain, candidateIPs(cands))
+		}
+	}
+	if err != nil {
+		return "", speedtest.Result{}, err
+	}
+	return res.BestIP, res, nil
+}
+
+// finishMeasure 写 hosts 并收尾站点/域名测试状态。
+func (s *Server) finishMeasure(siteName string, gen int, success, failed int) {
+	writeErr := s.rebuildHosts()
+
+	s.mu.Lock()
+	if s.runs[siteName] != gen {
+		s.mu.Unlock()
+		return
+	}
+	site := s.siteByName(siteName)
+	s.testing[siteName] = false
+	delete(s.cancels, siteName)
+	if site != nil {
+		for _, d := range site.Domains {
+			delete(s.domTesting, d.Name)
+		}
+	}
+	if writeErr != nil {
+		s.siteErr[siteName] = "更新 hosts 失败: " + writeErr.Error()
+	} else {
+		delete(s.siteErr, siteName)
+	}
+	s.mu.Unlock()
+
+	if writeErr != nil {
+		s.log.Errf("%s 测速完成,但更新 hosts 失败: %v", siteName, writeErr)
+		return
+	}
+	switch {
+	case failed > 0:
+		// 只在运行日志里记站点级汇总,域名级明细实时显示在加速总览清单中
+		s.log.Warnf("%s 测速完成:%d 项成功,%d 项失败(未生效或沿用上次结果,详见加速总览)", siteName, success, failed)
+	default:
+		s.log.OKf("%s 测速完成,hosts 已更新(%d 项)", siteName, success)
+	}
+}
+
+// recordDomainSuccess 实时记录单个域名的测速成功结果(不写运行日志)。
+func (s *Server) recordDomainSuccess(domain, ip string, res speedtest.Result, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[domain] = ip
+	s.results[domain] = res
+	s.lastAt[domain] = at
+	delete(s.domErr, domain)
+	delete(s.domTesting, domain)
+}
+
+// recordDomainFailure 记录单个域名本次测速失败原因;保留其上次成功结果
+// (entries/results 不删除),避免刷新失败把原本生效的 hosts 条目冲掉。
+func (s *Server) recordDomainFailure(domain, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.domErr[domain] = msg
+	delete(s.domTesting, domain)
+}
+
+// rebuildHosts 按已开启站点重建 hosts 标记块。
+// 用 hostsMu 串行化整个"快照状态 → 比对 → 写入"过程,避免 github/dockerhub
+// 并发测速完成时互相覆盖 hosts 条目。
+func (s *Server) rebuildHosts() error {
+	s.hostsMu.Lock()
+	defer s.hostsMu.Unlock()
+
+	s.mu.Lock()
+	desired := map[string]string{}
+	for _, site := range s.sites {
+		if !s.enabled[site.Name] {
+			continue
+		}
+		for _, d := range site.Domains {
+			if ip, ok := s.entries[d.Name]; ok && ip != "" {
+				desired[d.Name] = ip
 			}
 		}
 	}
 	path := s.hostsPath
 	s.mu.Unlock()
 
-	if len(entries) == 0 {
+	live, _ := hosts.ParseBlock(path)
+	if len(desired) == 0 {
+		if len(live) == 0 {
+			return nil // 无需还原,不触碰 hosts
+		}
 		return removeHostsElevated(path) // 全部关闭:还原
 	}
-	return writeHostsElevated(path, entries)
+	if sameEntries(live, desired) {
+		return nil // contents 一致:不重复改写 hosts
+	}
+	return writeHostsElevated(path, desired)
+}
+
+// sameEntries 判断两个 hosts 映射是否完全一致。
+func sameEntries(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 func candidateIPs(cands []collector.Candidate) []string {

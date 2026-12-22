@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,14 @@ func TestWebEndpoints(t *testing.T) {
 	resp.Body.Close()
 	if len(logs.Lines) == 0 {
 		t.Error("无日志")
+	}
+	// 运行日志只保留站点级记录,域名测速的 IP/延迟明细应实时显示在加速总览清单
+	for _, ln := range logs.Lines {
+		for _, d := range gh.Domains {
+			if strings.Contains(ln, d.Name) {
+				t.Errorf("运行日志不应出现域名级测速内容: %q", ln)
+			}
+		}
 	}
 
 	// 6. 收尾:关闭 github,还原 hosts

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -80,15 +81,14 @@ func blockLines(entries map[string]string) []string {
 // Write 以原子方式把映射写入标记块;首次写入前备份原文件。
 func Write(path string, entries map[string]string) error {
 	orig, err := os.ReadFile(path)
-	backupMade := false
 	switch {
 	case err == nil:
 		if !hasBlock(string(orig)) {
-			bak := fmt.Sprintf("%s.bak-%s", path, time.Now().Format("20060102-150405"))
+			// 备份名精确到毫秒,避免同一秒内反复开关覆盖旧备份
+			bak := fmt.Sprintf("%s.bak-%s", path, time.Now().Format("20060102-150405.000"))
 			if err := os.WriteFile(bak, orig, 0o644); err != nil {
 				return fmt.Errorf("backup hosts: %w", err)
 			}
-			backupMade = true
 		}
 	case os.IsNotExist(err):
 		// hosts 不存在:直接创建,无需备份
@@ -105,16 +105,19 @@ func Write(path string, entries map[string]string) error {
 	if err := writeFileAtomic(path, []byte(newContent)); err != nil {
 		return err
 	}
-	_ = backupMade
+	flushDNSCache() // hosts 变更后清空系统 DNS 缓存,避免仍命中旧解析结果
 	return nil
 }
 
 // writeFileAtomic 写入文件:优先"临时文件 + rename"原子写;
+// 临时文件名带进程号与序号,避免并发写入互相覆盖;
 // rename 失败(如 Docker 单文件绑定挂载的 /etc/hosts —— 内核 EBUSY
 // 不允许 rename 覆盖挂载点)时回退为原地写入。绑定挂载的文件直接写
 // 即可同步到宿主机,功能等价。
+var tmpSeq atomic.Uint64
+
 func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".accelhub.tmp"
+	tmp := fmt.Sprintf("%s.accelhub.%d.%d.tmp", path, os.Getpid(), tmpSeq.Add(1))
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return fmt.Errorf("write tmp: %w", err)
 	}
@@ -140,36 +143,35 @@ func renderWithBlock(content string, entries map[string]string) string {
 }
 
 // Remove 删除标记块;若存在备份则写回备份内容并删除备份文件,
-// 否则仅删除块本身(不破坏用户内容)。
+// 否则仅删除块本身(不破坏用户内容)。没有标记块时不做任何写入。
 func Remove(path string) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read hosts: %w", err)
 	}
+	if !hasBlock(string(content)) {
+		return nil // 无标记块:无需改动 hosts,避免无谓重写
+	}
 
 	bak, bakErr := latestBackup(path)
-	newContent := string(content)
-	removed := hasBlock(string(content))
-	if removed {
-		newContent = stripBlock(string(content))
-		if bakErr == nil {
-			if b, err := os.ReadFile(bak); err == nil {
-				newContent = string(b)
-			}
-			os.Remove(bak) //nolint:errcheck // 还原完成,不留残留
+	newContent := stripBlock(string(content))
+	if bakErr == nil {
+		if b, err := os.ReadFile(bak); err == nil {
+			newContent = string(b)
 		}
-		newContent = strings.TrimRight(newContent, "\n")
-		if newContent != "" {
-			newContent += "\n" // 保证唯一尾部换行
-		}
+	}
+	newContent = strings.TrimRight(newContent, "\n")
+	if newContent != "" {
+		newContent += "\n" // 保证唯一尾部换行
 	}
 
 	if err := writeFileAtomic(path, []byte(newContent)); err != nil {
 		return err
 	}
-	if !removed {
-		return nil // 没有块,无需改动
+	if bakErr == nil {
+		os.Remove(bak) //nolint:errcheck // 写入成功后再清理备份,失败可重试
 	}
+	flushDNSCache() // 还原 hosts 后同样清空 DNS 缓存
 	return nil
 }
 

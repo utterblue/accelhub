@@ -8,10 +8,11 @@ GitHub 与 Docker Hub 访问加速工具(Windows / 飞牛 OS 双平台)。
 
 AccelHub 通过 **hosts 直连加速**提升 GitHub 与 Docker Hub 的访问速度与可用性：
 
-- 从系统 DNS 与多个 DoH 来源并发采集候选 IP,实测 TCP/TLS 延迟后选优写入系统 hosts;
+- 从系统 DNS 与多个 DoH 来源(阿里 DNS、腾讯 DNSPod、Cloudflare、Google)并发采集候选 IP,实测 TCP/TLS 延迟后选优写入系统 hosts;
 - 工作在 DNS/IP 层,**不终止、不解密 HTTPS**,TLS 证书校验不受影响,无中间人风险;
 - Windows 与飞牛 OS(fnOS)同一套代码;fnOS 无头模式以 Web 界面管理(仅绑定 127.0.0.1);
 - 管理界面端口 `8787` 只是本机页面访问端口,**不是代理端口**,hosts 加速无需设置任何系统代理;可在界面"关于 → 管理界面端口"修改并持久化;
+- 加速总览的"域名测速清单"实时显示每个域名的测速中/当前 IP/延迟/备用 IP/失败原因与 hosts 真实生效状态,运行日志仅保留站点级记录;
 - 一键关闭并完整还原 hosts,不留残留。
 
 > 原理详见 [docs/软件开发说明书.md](docs/软件开发说明书.md)。

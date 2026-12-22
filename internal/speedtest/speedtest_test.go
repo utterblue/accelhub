@@ -1,6 +1,8 @@
 package speedtest
 
 import (
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"net"
 	"testing"
 	"time"
@@ -47,5 +49,28 @@ func TestTCPLatencyFailure(t *testing.T) {
 	_, err := tcpLatency("192.0.2.1", "443", 300*time.Millisecond, 1)
 	if err == nil {
 		t.Error("不可达 IP 应测速失败")
+	}
+}
+
+func TestCertCoversDomain(t *testing.T) {
+	cases := []struct {
+		name   string
+		cert   *x509.Certificate
+		domain string
+		want   bool
+	}{
+		{"exact SAN", &x509.Certificate{DNSNames: []string{"github.com"}}, "github.com", true},
+		{"wildcard single label", &x509.Certificate{DNSNames: []string{"*.docker.io"}}, "auth.docker.io", true},
+		{"wildcard not multi label", &x509.Certificate{DNSNames: []string{"*.docker.io"}}, "a.b.docker.io", false},
+		{"wildcard not apex", &x509.Certificate{DNSNames: []string{"*.docker.io"}}, "docker.io", false},
+		{"suffix trap", &x509.Certificate{DNSNames: []string{"*.docker.io"}}, "evildocker.io", false},
+		{"wrong domain", &x509.Certificate{DNSNames: []string{"example.com"}}, "github.com", false},
+		{"common name fallback", &x509.Certificate{Subject: pkix.Name{CommonName: "hub.docker.com"}}, "hub.docker.com", true},
+		{"nil cert", nil, "github.com", false},
+	}
+	for _, c := range cases {
+		if got := certCoversDomain(c.cert, c.domain); got != c.want {
+			t.Errorf("%s: certCoversDomain(%q) = %v, want %v", c.name, c.domain, got, c.want)
+		}
 	}
 }

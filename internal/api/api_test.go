@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"accelhub/internal/config"
+	"accelhub/internal/hosts"
 	"accelhub/internal/speedtest"
 )
 
@@ -192,8 +193,8 @@ func TestContainerPortLocked(t *testing.T) {
 	}
 }
 
-// TestApplySiteResultsKeepsOtherSites 验证刷新一个站点不会清空另一个站点的数据。
-func TestApplySiteResultsKeepsOtherSites(t *testing.T) {
+// TestRecordDomainKeepsOtherSites 验证刷新一个站点不会清空另一个站点的数据。
+func TestRecordDomainKeepsOtherSites(t *testing.T) {
 	dir := t.TempDir()
 	hostsPath := filepath.Join(dir, "hosts")
 	if err := os.WriteFile(hostsPath, []byte("# test hosts\n"), 0o644); err != nil {
@@ -221,15 +222,11 @@ func TestApplySiteResultsKeepsOtherSites(t *testing.T) {
 	}
 
 	t1 := time.Date(2026, 12, 21, 15, 3, 5, 0, time.Local)
-	srv.applySiteResults("github",
-		map[string]string{"github.com": "140.82.112.3"},
-		map[string]speedtest.Result{"github.com": {Domain: "github.com", BestIP: "140.82.112.3", BackupIP: "140.82.112.4", Latency: 88}},
-		t1)
+	srv.recordDomainSuccess("github.com", "140.82.112.3",
+		speedtest.Result{Domain: "github.com", BestIP: "140.82.112.3", BackupIP: "140.82.112.4", Latency: 88}, t1)
 	t2 := t1.Add(2 * time.Minute)
-	srv.applySiteResults("dockerhub",
-		map[string]string{"registry-1.docker.io": "44.208.254.194"},
-		map[string]speedtest.Result{"registry-1.docker.io": {Domain: "registry-1.docker.io", BestIP: "44.208.254.194", BackupIP: "3.211.1.10", Latency: 120}},
-		t2)
+	srv.recordDomainSuccess("registry-1.docker.io", "44.208.254.194",
+		speedtest.Result{Domain: "registry-1.docker.io", BestIP: "44.208.254.194", BackupIP: "3.211.1.10", Latency: 120}, t2)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
 	rec := httptest.NewRecorder()
@@ -278,5 +275,106 @@ func TestLogsEndpoint(t *testing.T) {
 	}
 	if len(resp.Lines) == 0 {
 		t.Error("no log lines returned")
+	}
+}
+
+// TestPartialFailureKeepsPreviousHosts 验证刷新时部分域名失败:
+//   - 成功域名实时更新 IP/延迟;
+//   - 失败域名保留上次成功结果与 hosts 条目(保守策略),并带出失败原因;
+//   - 域名级测速结果只进状态,不写入运行日志。
+func TestPartialFailureKeepsPreviousHosts(t *testing.T) {
+	dir := t.TempDir()
+	hostsPath := filepath.Join(dir, "hosts")
+	if err := os.WriteFile(hostsPath, []byte("# test hosts\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "domains.yaml")
+	cfg := `sites:
+  - name: github
+    enabled: false
+    domains:
+      - name: github.com
+        purpose: "主页"
+      - name: api.github.com
+        purpose: "API"
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New("127.0.0.1:0", cfgPath, hostsPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := time.Date(2026, 12, 22, 8, 0, 0, 0, time.Local)
+	srv.mu.Lock()
+	srv.enabled["github"] = true
+	srv.mu.Unlock()
+	srv.recordDomainSuccess("github.com", "140.82.121.4",
+		speedtest.Result{Domain: "github.com", BestIP: "140.82.121.4", BackupIP: "140.82.121.5", Latency: 88}, t1)
+	srv.recordDomainSuccess("api.github.com", "140.82.113.6",
+		speedtest.Result{Domain: "api.github.com", BestIP: "140.82.113.6", BackupIP: "140.82.113.7", Latency: 103}, t1)
+	if err := srv.rebuildHosts(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第二轮:github.com 成功换新 IP,api.github.com 失败
+	srv.mu.Lock()
+	srv.testing["github"] = true
+	srv.domTesting["github.com"] = true
+	srv.domTesting["api.github.com"] = true
+	srv.mu.Unlock()
+	t2 := t1.Add(time.Minute)
+	srv.recordDomainSuccess("github.com", "140.82.121.9",
+		speedtest.Result{Domain: "github.com", BestIP: "140.82.121.9", BackupIP: "140.82.121.10", Latency: 66}, t2)
+	srv.recordDomainFailure("api.github.com", "speedtest api.github.com: all 2 candidates failed")
+	srv.mu.Lock()
+	srv.testing["github"] = false
+	srv.mu.Unlock()
+	if err := srv.rebuildHosts(); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleState(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("state status = %d", rec.Code)
+	}
+	var resp struct {
+		Sites []siteStatus `json:"sites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gh := resp.Sites[0]
+	if gh.Testing {
+		t.Error("站点仍在测速中")
+	}
+	d0, d1 := gh.Domains[0], gh.Domains[1]
+	if d0.IP != "140.82.121.9" || d0.TestIP != "140.82.121.9" || !d0.InHosts || d0.Latency != 66 || d0.Testing || d0.Error != "" {
+		t.Errorf("成功域名状态异常: %+v", d0)
+	}
+	if d1.IP != "140.82.113.6" || d1.TestIP != "140.82.113.6" || !d1.InHosts || d1.Latency != 103 || d1.Backup != "140.82.113.7" {
+		t.Errorf("失败域名未保留上次成功结果: %+v", d1)
+	}
+	if d1.Error == "" {
+		t.Error("失败域名应带出失败原因")
+	}
+	if d0.LastTest != t2.Format(time.RFC3339) {
+		t.Errorf("github.com lastTest = %q, want %q", d0.LastTest, t2.Format(time.RFC3339))
+	}
+	if d1.LastTest != t1.Format(time.RFC3339) {
+		t.Errorf("api.github.com lastTest = %q, want %q", d1.LastTest, t1.Format(time.RFC3339))
+	}
+
+	live, err := hosts.ParseBlock(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live["github.com"] != "140.82.121.9" || live["api.github.com"] != "140.82.113.6" {
+		t.Errorf("hosts 条目异常: %v", live)
+	}
+	if lines := srv.log.Lines(50); len(lines) != 0 {
+		t.Errorf("域名测速明细不应写入运行日志: %v", lines)
 	}
 }

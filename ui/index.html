@@ -35,7 +35,10 @@
   .card-title{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15.5px;white-space:nowrap}
   .pill{font-size:11.5px;padding:2px 9px;border-radius:20px;font-weight:600;white-space:nowrap}
   .pill.on{color:var(--green);background:var(--green-bg)}
+  .pill.warn{color:var(--yellow);background:rgba(210,153,34,.14)}
   .pill.off{color:var(--dim);background:var(--panel2)}
+  .err-line{color:var(--yellow);font-size:12px;line-height:1.6;margin:-4px 0 10px;word-break:break-all}
+  .err-line.bad{color:var(--red)}
   .switch{position:relative;width:44px;height:25px;flex:none}
   .switch input{opacity:0;width:0;height:0}
   .slider{position:absolute;inset:0;background:var(--panel2);border:1px solid var(--border);border-radius:20px;cursor:pointer;transition:.2s}
@@ -73,6 +76,7 @@
   td.domain{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.5;word-break:break-all}
   td.ip{font-family:ui-monospace,Consolas,monospace}
   .ip-main{font-size:11.5px;color:var(--text);white-space:nowrap}
+  .ip-main.muted{color:var(--dim)}
   .ip-sub{font-size:10px;color:var(--dim);white-space:nowrap;margin-top:1px;line-height:1.5}
   td.lat{white-space:nowrap;font-variant-numeric:tabular-nums}
   .tag{font-size:10.5px;padding:2px 6px;border-radius:20px;background:var(--panel2);color:var(--muted);white-space:nowrap;display:inline-block}
@@ -80,6 +84,7 @@
   .tag.docker{color:#58a6ff;background:var(--blue-bg)}
   .tag.ok{color:var(--green);background:var(--green-bg)}
   .tag.bad{color:var(--red);background:rgba(248,81,73,.12)}
+  .tag.testing{color:var(--yellow);background:rgba(210,153,34,.14)}
   .empty{color:var(--dim);text-align:center;padding:28px 0}
   .log-box{background:#010409;border:1px solid var(--border);border-radius:var(--radius);padding:14px;font:12px/1.8 ui-monospace,Consolas,monospace;max-height:420px;overflow:auto;white-space:pre-wrap}
   .log-line .t{color:var(--dim)}.log-line .lvl{font-weight:700}
@@ -87,7 +92,8 @@
   .footer{max-width:1320px;margin:22px auto 0;padding:0 20px;color:var(--dim);font-size:12px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
   .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:10px 18px;font-size:13px;display:none;z-index:99;max-width:90vw}
   .toast.show{display:block}
-  .spin{width:13px;height:13px;border:2px solid var(--muted);border-top-color:transparent;border-radius:50%;animation:r .7s linear infinite;display:inline-block}
+  .spin{width:13px;height:13px;border:2px solid var(--muted);border-top-color:transparent;border-radius:50%;animation:r .7s linear infinite;display:inline-block;vertical-align:-2px}
+  .spin.sm{width:10px;height:10px;border-width:1.5px;vertical-align:-1px}
   @keyframes r{to{transform:rotate(360deg)}}
 
   /* 窄窗口兜底(最小桌面窗口 1120px 下始终为双栏) */
@@ -112,7 +118,7 @@
   <!-- 加速总览(含域名明细) -->
   <section class="page active" id="page-overview">
     <h2>加速总览</h2>
-    <p class="sub">开启后自动测速选优并写入系统 hosts(直连模式);关闭即还原。下方明细实时反映 hosts 中的真实生效状态。</p>
+    <p class="sub">开启后自动测速选优并写入系统 hosts(直连模式);关闭即还原。域名测速的 IP、延迟、失败原因实时写入下方清单,并真实反映 hosts 中的生效状态。</p>
     <div class="grid" id="overview-grid"></div>
     <div class="domain-columns" id="domain-columns"></div>
   </section>
@@ -153,6 +159,8 @@
 <div class="toast" id="toast"></div>
 <script>
 let STATE = null;
+let BUSY = false;      // 开关/刷新请求进行中时暂停轮询渲染,避免打断用户操作
+let lastPoll = 0;
 
 const $ = s => document.querySelector(s);
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),2600); }
@@ -164,6 +172,8 @@ async function api(path, body){
 }
 function latClass(ms){ return ms<100?'latency-good':ms<300?'latency-mid':'latency-bad'; }
 function pad2(n){ return String(n).padStart(2,'0'); }
+// HTML 转义:域名/错误信息来自配置或网络,渲染前统一转义
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 // 上次测速:显示实际时间,精确到年月日时分秒(本地时区)
 function fmtTime(iso){
   if(!iso) return '-';
@@ -184,13 +194,19 @@ function renderOverview(sites){
     const accelerated = st.domains.filter(d=>d.inHosts).length;
     const measured = st.domains.filter(d=>d.latency>0);
     const avg = measured.length ? Math.round(measured.reduce((s,d)=>s+d.latency,0)/measured.length) : 0;
+    // 状态徽标以真实生效情况为准:开启但 hosts 里一条都没写入时明确提示"未生效"
+    let pillCls='on', pillTxt='已开启 · 生效中';
+    if(!st.enabled){ pillCls='off'; pillTxt='未开启'; }
+    else if(st.testing){ pillCls='on'; pillTxt='测速中 · 请稍候'; }
+    else if(accelerated===0){ pillCls='warn'; pillTxt='已开启 · 未生效'; }
+    const errLine = st.error ? `<div class="err-line ${accelerated===0&&!st.testing?'bad':''}" title="${esc(st.error)}">⚠ ${esc(st.error)}</div>` : '';
     const card = document.createElement('div'); card.className='card';
     card.innerHTML = `
       <div class="card-head">
-        <div class="card-title">${meta.icon} ${meta.label}</div>
+        <div class="card-title">${meta.icon} ${esc(meta.label)}</div>
         <div style="display:flex;align-items:center;gap:10px">
-          <span class="pill ${st.enabled?'on':'off'}">${!st.enabled?'未开启':(st.testing?'测速中 · 请稍候':'已开启 · 生效中')}</span>
-          <label class="switch"><input type="checkbox" ${st.enabled?'checked':''} data-master="${st.name}"><span class="slider"></span></label>
+          <span class="pill ${pillCls}">${pillTxt}</span>
+          <label class="switch"><input type="checkbox" ${st.enabled?'checked':''} data-master="${esc(st.name)}"><span class="slider"></span></label>
         </div>
       </div>
       <div class="stats">
@@ -199,32 +215,40 @@ function renderOverview(sites){
         <div class="stat"><div class="k">生效模式</div><div class="v" style="font-size:14px">${st.enabled?'hosts 直连':'关闭'}</div></div>
         <div class="stat"><div class="k">上次测速</div><div class="v time" title="${fmtTime(st.lastTest)}">${fmtTime(st.lastTest)}</div></div>
       </div>
+      ${errLine}
       <div class="card-actions">
-        <button class="btn primary" data-refresh="${st.name}">↻ 立即刷新 IP</button>
+        <button class="btn primary" data-refresh="${esc(st.name)}">↻ 立即刷新 IP</button>
       </div>`;
     grid.appendChild(card);
   }
   grid.querySelectorAll('[data-master]').forEach(sw=>{
     sw.addEventListener('change', async ()=>{
       const site=sw.dataset.master, on=sw.checked;
-      sw.disabled=true;
+      sw.disabled=true; BUSY=true;
       try{
         await api('/api/toggle',{site,enabled:on});
-        toast((on?'已开启 ':'已关闭 ')+site+' 加速'+(on?' · 正在测速写 hosts(可能需 UAC 授权)':''));
+        toast((on?'已开启 ':'已关闭 ')+site+' 加速'+(on?' · 正在测速,结果实时显示':''));
         await loadState();
       }catch(e){ toast('操作失败: '+e.message); sw.checked=!on; sw.disabled=false; }
+      finally{ BUSY=false; }
     });
   });
   grid.querySelectorAll('[data-refresh]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       btn.disabled=true; btn.innerHTML='<span class="spin"></span> 测速中…';
-      try{ await api('/api/refresh',{site:btn.dataset.refresh}); toast('测速完成,hosts 已更新'); await loadState(); }
-      catch(e){ toast('测速失败: '+e.message); btn.disabled=false; btn.innerHTML='↻ 立即刷新 IP'; }
+      BUSY=true;
+      try{
+        await api('/api/refresh',{site:btn.dataset.refresh});
+        toast('已开始测速,结果将实时显示在下方清单');
+        await loadState();
+      }catch(e){ toast('测速失败: '+e.message); btn.disabled=false; btn.innerHTML='↻ 立即刷新 IP'; }
+      finally{ BUSY=false; }
     });
   });
 }
 
-// 域名测速清单:按 GitHub / Docker Hub 分栏,每栏独立表格
+// 域名测速清单:按 GitHub / Docker Hub 分栏,每栏独立表格。
+// 测速期间逐域名实时刷新:测速中 → 真实 IP / 备用 IP / 延迟 / 生效或失败原因。
 function renderDomains(sites){
   const wrap=$('#domain-columns'); wrap.innerHTML='';
   for(const st of sites){
@@ -232,12 +256,12 @@ function renderDomains(sites){
     const panel=document.createElement('div'); panel.className='domain-panel';
     panel.innerHTML=`
       <div class="panel-head">
-        <div class="panel-title"><span>${meta.icon}</span> ${meta.label} 域名测速清单</div>
-        <span class="count">${st.domains.length} 个域名</span>
+        <div class="panel-title"><span>${meta.icon}</span> ${esc(meta.label)} 域名测速清单</div>
+        <span class="count">${st.domains.length} 个域名${st.testing?' · 测速中':''}</span>
       </div>
       <div class="table-scroll">
         <table>
-          <colgroup><col><col style="width:118px"><col style="width:56px"><col style="width:66px"></colgroup>
+          <colgroup><col><col style="width:132px"><col style="width:56px"><col style="width:70px"></colgroup>
           <thead><tr><th>域名</th><th>当前 IP / 备用</th><th>延迟</th><th>真实生效</th></tr></thead>
           <tbody></tbody>
         </table>
@@ -250,11 +274,27 @@ function renderDomains(sites){
       const tr=document.createElement('tr');
       // inHosts: hosts 文件中真实存在该条目 → 加速真实生效
       const real = d.inHosts;
-      const backup = d.backup ? `<div class="ip-sub" title="备用 IP">备 ${d.backup}</div>` : '';
-      tr.innerHTML=`<td class="domain">${d.name}</td>
-          <td class="ip"><div class="ip-main">${d.ip||'未加速'}</div>${backup}</td>
-          <td class="lat ${d.latency>0?latClass(d.latency):''}">${d.latency>0?d.latency+' ms':'-'}</td>
-          <td><span class="tag ${real?'ok':'bad'}">${real?'已生效':'未生效'}</span></td>`;
+      const backup = d.backup ? `<div class="ip-sub" title="备用 IP">备 ${esc(d.backup)}</div>` : '';
+      // 测速选出的 IP 实时展示(hosts 写入前用 testIp,写入后以 hosts 真实值为准)
+      const shownIP = d.ip || d.testIp;
+      let ipCell;
+      if(shownIP) ipCell = `<div class="ip-main">${esc(shownIP)}</div>${backup}`;
+      else if(d.testing) ipCell = `<div class="ip-main"><span class="spin sm"></span> 测速中…</div>`;
+      else if(d.error) ipCell = `<div class="ip-sub" title="${esc(d.error)}">未获取到可用 IP</div>`;
+      else ipCell = `<div class="ip-main muted">未加速</div>`;
+      let latCell;
+      if(d.latency>0) latCell = `${d.latency} ms`;
+      else if(d.testing) latCell = `<span class="spin sm"></span>`;
+      else latCell = '-';
+      let stateTag;
+      if(real) stateTag = `<span class="tag ok">已生效</span>${d.testing?' <span class="spin sm" title="刷新测速中"></span>':''}${d.error?`<div class="ip-sub" title="${esc(d.error)}">刷新失败,沿用上次</div>`:''}`;
+      else if(d.testing) stateTag = `<span class="tag testing">测速中</span>`;
+      else if(d.error) stateTag = `<span class="tag bad" title="${esc(d.error)}">失败</span>`;
+      else stateTag = `<span class="tag bad">未生效</span>`;
+      tr.innerHTML=`<td class="domain" title="${esc(d.purpose||'')}">${esc(d.name)}</td>
+          <td class="ip" title="${d.error?esc(d.error):''}">${ipCell}</td>
+          <td class="lat ${d.latency>0?latClass(d.latency):''}">${latCell}</td>
+          <td>${stateTag}</td>`;
       tbody.appendChild(tr);
     }
     wrap.appendChild(panel);
@@ -345,13 +385,19 @@ $('#port-input').addEventListener('keydown', e=>{ if(e.key === 'Enter') savePort
 
 loadState();
 setInterval(()=>{ if($('#page-logs').classList.contains('active')) loadLogs(); }, 3000);
-// 加速状态轮询:任一站点开启或测速中时每 2 秒刷新,界面实时显示
-// "测速中 · 请稍候 → 已开启 · 生效中"的完整过渡
-setInterval(async ()=>{
-  if(!STATE) return;
+// 加速状态轮询:测速中每 1 秒刷新一次,逐域名实时显示测速结果;
+// 仅开启未测速时每 2 秒刷新一次,保持 hosts 真实生效状态同步。
+setInterval(()=>{
+  if(!STATE || BUSY) return;
+  if($('#page-logs').classList.contains('active')) return;
+  const testing = STATE.sites.some(s=>s.testing);
   const active = STATE.sites.some(s=>s.enabled || s.testing);
-  if(active && !$('#page-logs').classList.contains('active')) loadState();
-}, 2000);
+  if(!active) return;
+  const now = Date.now();
+  if(now - lastPoll < (testing ? 1000 : 2000)) return;
+  lastPoll = now;
+  loadState();
+}, 300);
 </script>
 </body>
 </html>
